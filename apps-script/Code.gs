@@ -326,9 +326,18 @@ function verifyAdmin_(body) {
   if (res.getResponseCode() !== 200) return { ok: false, error: 'sign-in could not be verified' };
   var user = (JSON.parse(res.getContentText()).users || [])[0];
   if (!user || !user.email) return { ok: false, error: 'sign-in could not be verified' };
+  var email = String(user.email).toLowerCase();
+  // Hub managers (collection hubManagers, id = e-mail) may act on their own hub only. Not listed = full admin.
+  var hub = null;
+  try {
+    var hm = getDoc_('hubManagers', email);
+    if (hm && hm.hub) hub = hm.hub;
+  } catch (err) {
+    if (String(err.message).indexOf('Firestore 404') < 0) return { ok: false, error: 'could not check the admin role (' + String(err.message).slice(0, 120) + ')' };
+  }
   var allowed = (props.getProperty('ADMIN_EMAILS') || '').toLowerCase().split(',').map(function (x) { return x.trim(); }).filter(Boolean);
-  if (allowed.length && allowed.indexOf(String(user.email).toLowerCase()) < 0) return { ok: false, error: 'this admin account is not allowed' };
-  return { ok: true, user: user };
+  if (!hub && allowed.length && allowed.indexOf(email) < 0) return { ok: false, error: 'this admin account is not allowed' };
+  return { ok: true, user: user, hub: hub };
 }
 
 /* ---------------- 3. agreements (PDF from Google Doc templates) ----------------
@@ -387,7 +396,9 @@ function issueAgreement_(body) {
   var rec = getDoc_('coworking', body.firebaseId);
   if (!rec) return { ok: false, error: 'booking not found' };
   if (rec.status !== 'approved') return { ok: false, error: 'the booking is not active' };
-  if ((rec.district || 'Chennai') !== 'Chennai') return { ok: false, error: 'agreement templates exist for Chennai only' };
+  // One agreement for every hub (between the Lessee and StartupTN Head Office). Hub managers: own hub only.
+  var dist = rec.district || 'Chennai';
+  if (admin.hub && admin.hub !== dist) return { ok: false, error: 'you can issue agreements for the ' + admin.hub + ' hub only' };
   if (type === 'long' && !(rec.deposit && rec.deposit.status === 'verified')) return { ok: false, error: 'security deposit is not verified yet' };
 
   var f = body.fields || {};

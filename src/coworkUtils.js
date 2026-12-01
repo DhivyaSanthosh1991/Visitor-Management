@@ -154,8 +154,10 @@ export const DEFAULT_DISTRICT = 'Chennai'; // records saved before districts exi
 // Hubs with no space yet: hidden from public booking forms (still visible to admin)
 export const CLOSED_HUBS = ['Trichy'];
 
-export const districtOf = (c) => (c && c.district) || DEFAULT_DISTRICT;
-export const hallDistrict = (h) => (h && h.district) || DEFAULT_DISTRICT;
+// Records saved under an earlier hub name keep working
+export const normDistrict = (d) => ({ Cuddalore: 'Villupuram' }[d] || d);
+export const districtOf = (c) => normDistrict(c && c.district) || DEFAULT_DISTRICT;
+export const hallDistrict = (h) => normDistrict(h && h.district) || DEFAULT_DISTRICT;
 
 export const seatLabel = (n) => `Cowork-${String(n).padStart(3, '0')}`;
 // Co-working seats per hub, as zones (a hub with two areas lists both, numbering continues Cowork-001 ...).
@@ -163,6 +165,7 @@ export const seatLabel = (n) => `Cowork-${String(n).padStart(3, '0')}`;
 export const COWORK_ZONES = {
   Chennai: [33],
   Coimbatore: [52, 9],
+  Erode: [20, 10],
   Hosur: [6],
   Madurai: [20],
   Salem: [30],
@@ -267,7 +270,35 @@ export const AGREEMENT = {
   GST_PCT: 18,
   DEPOSIT_MONTHS: 2,     // security deposit = 2 months' rent
   SMARTCARD_PCT: 20,     // Smart Card concession
-  DISTRICT: 'Chennai',   // agreements are drafted for the Nandanam (Chennai) premises only
+};
+
+// Where each hub's co-working space is, who owns/manages the building, and the monthly rent per seat (excl. GST).
+// The agreement is always between the Lessee and StartupTN Head Office (Chennai); only these details change per hub.
+// Fill in a hub's address / building / rate here (or type them in the Issue-agreement box each time).
+export const HUB_INFO = {
+  Chennai: {
+    address: '10th Floor, CMRL Head Office Building, Nandanam, Chennai \u2013 600 035', building: 'CMRL', wholeOf: 'the 10th Floor', rate: 5000, dayRate: 200,
+    possession: 'the Lessor is in physical possession of 22,700 sq. ft. on the 10th Floor of the CMRL Head Office Complex and has the right to create its own interior fit-out and also the right to sub-lease part of its premises to any third party, subject to the terms and conditions agreed between M/s. CMRL and M/s. Tamil Nadu Startup and Innovation Mission, and has invited applications from interested eligible startups for making use of the co-working space on a sub-lease basis.',
+  },
+  Coimbatore: { address: 'StartupTN Coimbatore Regional Hub, Biotech Council for Establishment of Centre of Excellence in Biotechnology, CPMB&B, TNAU, Coimbatore \u2013 641 003', building: 'TNAU', rate: 4500, dayRate: 150 },
+  Erode: { address: 'StartupTN Erode Regional Hub, 5th Floor (left wing), Old Collectorate, Erode \u2013 638 011', building: 'Erode District Administration', rate: 3000, dayRate: 100 },
+  Hosur: { address: 'StartupTN Hosur Hub, SIPCOT Industrial Innovation Centre (FORT), Plot No. CP-3 & CP-4 (Near TVS Academy), SIPCOT Industrial Complex, Phase II, Moranapalli, Hosur \u2013 635 109', building: 'SIPCOT', rate: 3000, dayRate: 100 },
+  Madurai: { address: 'StartupTN Madurai Regional Hub, Pillar Hall, Ground Floor, Madurai Corporation, Madurai \u2013 625 002', building: 'Madurai Corporation', rate: 3000, dayRate: 100 },
+  Salem: { address: 'StartupTN Salem Regional Hub, 104/7, 4th Floor, SPC Bhavan, Manivannan Street, Opp. New Bus Stand, Salem \u2013 636 004', building: 'SPC Bhavan management', rate: 3000, dayRate: 100 },
+  Thanjavur: { address: 'StartupTN Thanjavur Regional Hub, TIDEL Neo Ltd IT Park, Ground Floor, Trichy Main Road, AVP Azhagammal Nagar, Pillaiyarpatti, Tamil Nadu \u2013 613 005', building: 'TIDEL Neo', rate: 3000, dayRate: 100 },
+  Thoothukudi: { address: 'StartupTN Thoothukudi Regional Hub, Shop No. 1-4, 2nd Floor, Old Bus Stand, Meenakshipuram, Thoothukudi, Tamil Nadu \u2013 628 002', building: '', rate: 3000, dayRate: 100 },
+  Tirunelveli: { address: 'StartupTN Tirunelveli Regional Hub, II Floor, Tirunelveli Corporation Smart City Incubation Centre, Swami Nellaiappar Temple Highway, VOC Manimandapam Road, Thirunagar, Tirunelveli Town, Tirunelveli \u2013 627 001 (near Tirunelveli Corporation Trade Centre)', building: 'Tirunelveli Corporation', rate: 3000, dayRate: 100 },
+  Trichy: { address: 'StartupTN Trichy Regional Hub, Ground Floor, Trichy District Collector Office, Raja Colony, Tiruchirappalli, Tamil Nadu \u2013 620 001', building: 'Trichy District Administration', rate: 3000, dayRate: 100 },
+  Villupuram: { address: 'StartupTN Villupuram Regional Hub, TIDEL NEO - Thiruchitrambalam, Ground Floor, Thiruchitrambalam-Koot Road, Koot Road, Thiruchitrambalam District, Tamil Nadu \u2013 605 111', building: 'TIDEL Neo', rate: 3000, dayRate: 100 },
+};
+export const hubInfo = (d) => {
+  const h = HUB_INFO[d] || {};
+  const address = h.address || '', building = h.building || '';
+  return {
+    address, building, rate: h.rate || AGREEMENT.RATE_PER_SEAT,
+    wholeOf: h.wholeOf || 'the co-working premises',
+    possession: h.possession || `the Lessor is in possession of the co-working premises at ${address || '[premises address]'} and has the right to create its own interior fit-out and also the right to sub-lease part of its premises to any third party, subject to the terms and conditions agreed with ${building || 'the building owner'}, and has invited applications from interested eligible startups for making use of the co-working space on a sub-lease basis.`,
+  };
 };
 
 export const addMonthsStr = (dateStr, n) => {
@@ -301,8 +332,9 @@ export const termText = (startDate, endDate) => {
 export const hasSmartCard = (c) => !!(c && String(c.smartCard || '').trim());
 // The concession applies only to Smart Cards whose number matched the company name
 export const smartCardOk = (c) => hasSmartCard(c) && !!(c.smartCardCheck && c.smartCardCheck.status === 'verified');
+export const hubRate = (c) => hubInfo(districtOf(c)).rate;
 export const ratePerSeat = (c) =>
-  Math.round(AGREEMENT.RATE_PER_SEAT * (smartCardOk(c) ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) * 100) / 100;
+  Math.round(hubRate(c) * (smartCardOk(c) ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) * 100) / 100;
 export const monthlyRent = (c) => Math.round(ratePerSeat(c) * (parseInt(c.seats, 10) || 0) * 100) / 100;
 // Refundable deposit: two months' rent plus GST
 export const depositBase = (c) => Math.round(monthlyRent(c) * AGREEMENT.DEPOSIT_MONTHS * 100) / 100;

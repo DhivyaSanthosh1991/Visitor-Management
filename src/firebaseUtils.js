@@ -10,7 +10,9 @@ import {
   where,
   orderBy,
   onSnapshot,
-  writeBatch
+  writeBatch,
+  setDoc,
+  getDoc
 } from 'firebase/firestore';
 import { db } from './firebase';
 
@@ -481,4 +483,28 @@ export const listenToFeedback = (callback, onError) => {
   return onSnapshot(collection(db, 'feedback'), (snapshot) => {
     callback(snapshot.docs.map(doc => ({ firebaseId: doc.id, ...doc.data() })));
   }, (err) => { console.error('listenToFeedback:', err); onError && onError(err); });
+};
+
+
+// ==================== HUB MANAGERS ====================
+// One document per manager, id = login e-mail (lower case). A manager can work on their own hub only.
+const hmId = (email) => String(email || '').trim().toLowerCase();
+
+// null when the e-mail is not a hub manager (= full admin); throws when it cannot be checked
+export const getHubManager = async (email) => {
+  const snap = await getDoc(doc(db, 'hubManagers', hmId(email)));
+  return snap.exists() ? { email: snap.id, ...snap.data() } : null;
+};
+
+export const getHubManagers = async () => {
+  const snap = await getDocs(collection(db, 'hubManagers'));
+  return snap.docs.map(d => ({ email: d.id, ...d.data() }));
+};
+
+export const saveHubManager = async ({ email, name, hub }) => {
+  await setDoc(doc(db, 'hubManagers', hmId(email)), { name: name || '', hub, updatedOn: new Date().toISOString() });
+};
+
+export const deleteHubManager = async (email) => {
+  await deleteDoc(doc(db, 'hubManagers', hmId(email)));
 };

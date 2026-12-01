@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Users, Calendar, Download, Edit2, Trash2, CheckCircle, XCircle, Building, LogOut, MapPin, Mail, Phone, Briefcase, Plus, Minus, Search } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from 'firebase/auth';
@@ -13,7 +13,7 @@ import {
   DISTRICTS, CLOSED_HUBS, coworkDistricts, hallDistrict, hallLabel, HALL_KINDS, REGIONAL_HALLS, districtOf, seatsOf, seatPoolOf, seatOccupancy, vacantSeats, holdsSeats, planInitialSeats,
   AGREEMENT, agreementTypeOf, termText, hasSmartCard, ratePerSeat, monthlyRent, depositDue, needsDeposit, depositStatus,
   agreementsOf, agreementForCycle, inr, smartCardOk
-, refProblems, canPullBack, pullBackVerification, normRef
+, refProblems, canPullBack, pullBackVerification, normRef, normDistrict, hubInfo, hubRate
 } from './coworkUtils';
 import {
   getVisitors, addVisitor, updateVisitor, deleteVisitor,
@@ -23,7 +23,8 @@ import {
   getCoworking, addCoworking, updateCoworking as updateCoworkingFirebase, deleteCoworking,
   getCoworkingMembers, deleteCoworkingMember, updateCoworkingMember,
   archiveMonthData, getMonthlyArchives, deleteMonthRecords,
-  addFeedback, getFeedback, deleteFeedback, listenToCoworking, listenToFeedback
+  addFeedback, getFeedback, deleteFeedback, listenToCoworking, listenToFeedback,
+  getHubManager, getHubManagers, saveHubManager, deleteHubManager
 } from './firebaseUtils';
 
 // Mailbox used when sending emails from Gmail (opens Gmail signed in as this account)
@@ -31,6 +32,13 @@ const SENDER_EMAIL = 'workspace@startuptn.in';
 
 const VisitorManagementSystem = () => {
   const [isAdmin, setIsAdmin] = useState(false);
+  // Hub managers see and change their own hub only. null = full admin.
+  const [hubRole, setHubRole] = useState(null);
+  const [loaded, setLoaded] = useState(false);
+  const hubOf = hubRole ? hubRole.hub : null;
+  const hubChoices = hubOf ? [hubOf] : DISTRICTS;
+  const [hmList, setHmList] = useState([]);
+  const [hmForm, setHmForm] = useState({ email: '', name: '', hub: '' });
   const [tab, setTab] = useState('home');
   const [loginData, setLoginData] = useState({ user: '', pass: '' });
   const [emailModal, setEmailModal] = useState(null);
@@ -70,7 +78,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   
   const [vForm, setVForm] = useState({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', accompanying: [] });
   const [eForm, setEForm] = useState({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '' });
-  const [hForm, setHForm] = useState({ name: '', capacity: '', avail: 'available', district: 'Chennai', kind: '' });
+  const [hForm, setHForm] = useState({ name: '', capacity: '', avail: 'available', district: hubOf || 'Chennai', kind: '' });
   const [bForm, setBForm] = useState({ 
     hallId: '', hallName: '', organizerName: '', email: '', 
     phone: '', countryCode: '+91', organization: '', purpose: '', 
@@ -110,6 +118,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   const [exitModal, setExitModal] = useState(null); // { c, date, note } - admin 'Mark Exited' dialog
   const [monthlyArchives, setMonthlyArchives] = useState([]);
   const [archiveMonth, setArchiveMonth] = useState('');
+  const [reportHub, setReportHub] = useState(''); // '' = all hubs
   const [archiving, setArchiving] = useState(false);
   const [visitorSortDir, setVisitorSortDir] = useState('desc');
   const [feedbacks, setFeedbacks] = useState([]);
@@ -257,10 +266,36 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   // Admin: live updates (no refresh needed) for coworking + feedback
   useEffect(() => {
     if (!isAdmin) return;
-    const u1 = listenToCoworking(setCoworking);
-    const u2 = listenToFeedback(setFeedbacks);
+    const u1 = listenToCoworking(list => setCoworking(hubOf ? list.filter(c => districtOf(c) === hubOf) : list));
+    const u2 = hubOf ? null : listenToFeedback(setFeedbacks);
     return () => { u1 && u1(); u2 && u2(); };
-  }, [isAdmin]);
+  }, [isAdmin, hubOf]);
+
+  // Hub manager: keep only this hub's halls, bookings, co-working and members (before the screen paints)
+  useLayoutEffect(() => {
+    if (!hubOf || !loaded) return;
+    const hallList = halls;
+    const cowIds = new Set(coworking.filter(c => districtOf(c) === hubOf).map(c => c.id));
+    setHalls(p => p.filter(h => hallDistrict(h) === hubOf));
+    setBookings(p => p.filter(b => (normDistrict(b.district) || hallDistrict(hallList.find(h => h.id === b.hallId))) === hubOf));
+    setCoworking(p => p.filter(c => districtOf(c) === hubOf));
+    setCoworkingMembers(p => p.filter(m => cowIds.has(m.bookingId)));
+    setVisitors([]); setEvents([]); setFeedbacks([]); setMonthlyArchives([]);
+    setSeatMapDistrict(hubOf);
+    setHForm(f => ({ ...f, district: hubOf }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hubOf, loaded, isAdmin]);
+
+  // A hub manager only has these screens
+  useEffect(() => {
+    if (isAdmin && hubOf && !['home', 'admin-h', 'admin-b', 'admin-c', 'admin-cm', 'edit-c', 'edit-b'].includes(tab)) setTab('admin-c');
+  }, [isAdmin, hubOf, tab]);
+
+  // Super admin: list of hub managers
+  useEffect(() => {
+    if (tab !== 'admin-hm' || !isAdmin || hubOf) return;
+    getHubManagers().then(setHmList).catch(e => console.error(e));
+  }, [tab, isAdmin, hubOf]);
 
   // A new filter / search starts with the default open-close state again
   useEffect(() => { setGroupOpen({}); }, [quickFilter, coworkingSearch]);
@@ -315,6 +350,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       } catch (err) {
         console.error('Error loading from Firebase:', err);
       }
+      setLoaded(true);
     };
     
     loadData();
@@ -325,15 +361,29 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     if (tab !== 'admin-cm' || !isAdmin) return;
     let live = true;
     Promise.all([getCoworkingMembers(), getCoworking()])
-      .then(([m, c]) => { if (live) { setCoworkingMembers(m); setCoworking(c); } })
+      .then(([m, c]) => {
+        if (!live) return;
+        const c2 = hubOf ? c.filter(x => districtOf(x) === hubOf) : c;
+        const ids = new Set(c2.map(x => x.id));
+        setCoworkingMembers(hubOf ? m.filter(x => ids.has(x.bookingId)) : m); setCoworking(c2);
+      })
       .catch(err => console.error('Refresh failed:', err));
     return () => { live = false; };
-  }, [tab, isAdmin]);
+  }, [tab, isAdmin, hubOf]);
 
   // Monitor authentication state
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setIsAdmin(!!user);
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!user) { setHubRole(null); setIsAdmin(false); return; }
+      // Find out who this is BEFORE showing any admin screen. If it cannot be checked, show nothing (never everything).
+      try {
+        const m = await getHubManager(user.email);
+        setHubRole(m ? { email: m.email, name: m.name || '', hub: m.hub } : null);
+      } catch (e) {
+        console.error('Could not check hub role:', e);
+        setHubRole({ email: user.email, name: '', hub: '__unchecked__', error: true });
+      }
+      setIsAdmin(true);
     });
     return () => unsubscribe();
   }, []);  
@@ -342,7 +392,6 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     e.preventDefault();
     try {
       await signInWithEmailAndPassword(auth, loginData.user, loginData.pass);
-      setIsAdmin(true);
       setTab('admin-v');
       setLoginData({ user: '', pass: '' });
     } catch (error) {
@@ -478,7 +527,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         setHalls([...halls, { ...h, firebaseId: newHall.id }]);
       }
       
-      setHForm({ name: '', capacity: '', avail: 'available', district: 'Chennai', kind: '' }); 
+      setHForm({ name: '', capacity: '', avail: 'available', district: hubOf || 'Chennai', kind: '' }); 
       setEditH(null); 
       alert('Hall saved! Hall ID: ' + h.id);
     } catch (error) {
@@ -1044,7 +1093,6 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   // ---------- Agreements ----------
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const openAgreement = (c) => {
-    if (districtOf(c) !== AGREEMENT.DISTRICT) { alert(`Agreement templates are available for ${AGREEMENT.DISTRICT} only.`); return; }
     if (!mailEnabled) { alert('The Google Workspace mailer is not configured (VITE_MAIL_WEBAPP_URL / VITE_MAIL_SECRET), so agreements cannot be generated.'); return; }
     const type = agreementTypeOf(c);
     if (type === 'long' && depositStatus(c) !== 'verified') { alert('Verify the security deposit first. The sub-lease agreement is issued only after the deposit is verified.'); return; }
@@ -1055,6 +1103,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     setAgrModal({
       c, type, date: c.startDate || new Date().toISOString().split('T')[0], company: c.company || '', address: c.address || '',
       repName: c.name || '', repDesig: c.designation || '', purpose: c.purpose || '',
+      premises: hubInfo(districtOf(c)).address, building: hubInfo(districtOf(c)).building,
       charges: round2(paid / (1 + AGREEMENT.GST_PCT / 100)),
       concession: smartCardOk(c), rate: ratePerSeat(c), sig: null, useSig: true,
       emailOn: true, busy: false,
@@ -1078,9 +1127,13 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     const m = agrModal; if (!m || m.busy) return;
     const { c } = m; const n = agrNumbers(m);
     if (!m.company.trim() || !m.address.trim() || !m.repName.trim() || !m.purpose.trim()) { alert('Company, address, signatory name and purpose are required.'); return; }
+    if (!m.premises.trim() || !m.building.trim()) { alert(`Enter the premises address and the building owner / authority of the ${districtOf(c)} hub.`); return; }
     if (!(m.type === 'short' ? m.charges > 0 : m.rate > 0)) { alert('Enter the charges.'); return; }
     const f = {
       AGREEMENT_DATE: m.date, COMPANY: m.company.trim(), ADDRESS: m.address.trim(),
+      HUB: districtOf(c), PREMISES: m.premises.trim(), BUILDING_AUTH: m.building.trim(),
+      PREMISES_REF: districtOf(c) === 'Chennai' ? hubInfo('Chennai').wholeOf : 'the co-working premises',
+      RECITAL_POSSESSION: districtOf(c) === 'Chennai' && m.premises.trim() === hubInfo('Chennai').address ? hubInfo('Chennai').possession.replace(/^the Lessor/, 'the Lessor') : `the Lessor is in possession of the co-working premises at ${m.premises.trim()} and has the right to create its own interior fit-out and also the right to sub-lease part of its premises to any third party, subject to the terms and conditions agreed with ${m.building.trim()}, and has invited applications from interested eligible startups for making use of the co-working space on a sub-lease basis.`,
       REPRESENTATIVE: m.repDesig.trim() ? `${m.repName.trim()}, ${m.repDesig.trim()}` : m.repName.trim(),
       USER_NAME: m.repName.trim(), USER_DESIGNATION: m.repDesig.trim(),
       SEAT_NOS: seatsOf(c).join(', '), SEAT_COUNT: String(c.seats), PURPOSE: m.purpose.trim(),
@@ -1089,7 +1142,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     if (m.type === 'short') Object.assign(f, { CHARGES: inr(m.charges), GST: inr(n.gst), TOTAL: inr(n.total) });
     else Object.assign(f, {
       RENT_PER_SEAT: inr(m.rate), MONTHLY_RENT: inr(n.rent), MONTHLY_GST: inr(n.gst), MONTHLY_TOTAL: inr(n.total),
-      CONCESSION_NOTE: m.concession && hasSmartCard(c) ? `The rate shown is after the ${AGREEMENT.SMARTCARD_PCT}% StartupTN Smart Card concession on Rs. ${inr(AGREEMENT.RATE_PER_SEAT)} (Smart Card No. ${c.smartCard}).` : '',
+      CONCESSION_NOTE: m.concession && hasSmartCard(c) ? `The rate shown is after the ${AGREEMENT.SMARTCARD_PCT}% StartupTN Smart Card concession on Rs. ${inr(hubRate(c))} (Smart Card No. ${c.smartCard}).` : '',
       DEPOSIT_AMOUNT: inr(c.deposit && c.deposit.amount),
       DEPOSIT_BASE: inr(round2((c.deposit && c.deposit.amount) / (1 + AGREEMENT.GST_PCT / 100))),
       DEPOSIT_GST: inr(round2((c.deposit && c.deposit.amount) - round2((c.deposit && c.deposit.amount) / (1 + AGREEMENT.GST_PCT / 100)))),
@@ -1156,7 +1209,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           <div style={{ padding: '1rem 1.25rem' }}>
             <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1rem' }}>
               <select value={district} onChange={(e) => setSeatMapDistrict(e.target.value)} style={{ ...inp, maxWidth: '220px' }}>
-                {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+                {hubChoices.map(d => <option key={d} value={d}>{d}</option>)}
               </select>
               {district === 'Chennai' && seedReady > 0 && (
                 <button onClick={() => setInitSeatModal(true)} style={{ ...btn, padding: '0.5rem 1rem', background: '#0f766e' }}>Apply seat numbers to existing companies ({seedReady})</button>
@@ -1481,16 +1534,18 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           </>
         ) : (
           <>
-            <button onClick={() => setTab('admin-v')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-v' ? '#2B4C7E' : 'transparent', color: tab === 'admin-v' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-v' ? '600' : '500', borderBottom: tab === 'admin-v' ? '3px solid #F5A623' : 'none' }}>Visitors</button>
-            <button onClick={() => setTab('admin-e')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-e' ? '#2B4C7E' : 'transparent', color: tab === 'admin-e' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-e' ? '600' : '500', borderBottom: tab === 'admin-e' ? '3px solid #F5A623' : 'none' }}>Events</button>
+            {!hubOf && <button onClick={() => setTab('admin-v')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-v' ? '#2B4C7E' : 'transparent', color: tab === 'admin-v' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-v' ? '600' : '500', borderBottom: tab === 'admin-v' ? '3px solid #F5A623' : 'none' }}>Visitors</button>}
+            {!hubOf && <button onClick={() => setTab('admin-e')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-e' ? '#2B4C7E' : 'transparent', color: tab === 'admin-e' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-e' ? '600' : '500', borderBottom: tab === 'admin-e' ? '3px solid #F5A623' : 'none' }}>Events</button>}
             <button onClick={() => setTab('admin-h')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-h' ? '#2B4C7E' : 'transparent', color: tab === 'admin-h' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-h' ? '600' : '500', borderBottom: tab === 'admin-h' ? '3px solid #F5A623' : 'none' }}>Halls</button>
             <button onClick={() => setTab('admin-b')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-b' ? '#2B4C7E' : 'transparent', color: tab === 'admin-b' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-b' ? '600' : '500', borderBottom: tab === 'admin-b' ? '3px solid #F5A623' : 'none' }}>Bookings</button>
             <button onClick={() => setTab('admin-c')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-c' ? '#2B4C7E' : 'transparent', color: tab === 'admin-c' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-c' ? '600' : '500', borderBottom: tab === 'admin-c' ? '3px solid #F5A623' : 'none', position: 'relative' }}>Coworking{unreadCow > 0 && <span style={badgeStyle}>{unreadCow}</span>}</button>
             <button onClick={() => setTab('admin-cm')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-cm' ? '#2B4C7E' : 'transparent', color: tab === 'admin-cm' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-cm' ? '600' : '500', borderBottom: tab === 'admin-cm' ? '3px solid #F5A623' : 'none' }}>Members</button>
-            <button onClick={() => setTab('admin-r')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-r' ? '#2B4C7E' : 'transparent', color: tab === 'admin-r' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-r' ? '600' : '500', borderBottom: tab === 'admin-r' ? '3px solid #F5A623' : 'none' }}>Reports</button>
-            <button onClick={() => setTab('admin-fb')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-fb' ? '#2B4C7E' : 'transparent', color: tab === 'admin-fb' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-fb' ? '600' : '500', borderBottom: tab === 'admin-fb' ? '3px solid #F5A623' : 'none', position: 'relative' }}>
+            {!hubOf && <button onClick={() => setTab('admin-r')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-r' ? '#2B4C7E' : 'transparent', color: tab === 'admin-r' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-r' ? '600' : '500', borderBottom: tab === 'admin-r' ? '3px solid #F5A623' : 'none' }}>Reports</button>}
+            {!hubOf && (<button onClick={() => setTab('admin-fb')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-fb' ? '#2B4C7E' : 'transparent', color: tab === 'admin-fb' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-fb' ? '600' : '500', borderBottom: tab === 'admin-fb' ? '3px solid #F5A623' : 'none', position: 'relative' }}>
               Feedback {unreadFb > 0 && <span style={badgeStyle}>{unreadFb}</span>}
-            </button>
+            </button>)}
+            {!hubOf && <button onClick={() => setTab('admin-hm')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-hm' ? '#2B4C7E' : 'transparent', color: tab === 'admin-hm' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-hm' ? '600' : '500', borderBottom: tab === 'admin-hm' ? '3px solid #F5A623' : 'none' }}>Hub Managers</button>}
+            {hubOf && <span style={{ alignSelf: 'center', marginLeft: 'auto', padding: '0.35rem 0.9rem', background: 'rgba(147,197,253,0.25)', color: '#2B4C7E', borderRadius: '999px', fontSize: '0.85rem', fontWeight: '600' }}>{hubRole.error ? 'Access could not be checked' : `${hubOf} hub manager`}</span>}
           </>
         )}
       </div>
@@ -1522,8 +1577,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginBottom: '1.5rem' }}>Dashboard</h2>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
                   {[
-                    { t: 'Visitors', v: visitors.length, i: Users },
-                    { t: 'Events', v: events.length, i: Calendar },
+                    ...(hubOf ? [] : [{ t: 'Visitors', v: visitors.length, i: Users }, { t: 'Events', v: events.length, i: Calendar }]),
                     { t: 'Pending Bookings', v: bookings.filter(b => b.status === 'pending').length, i: Building },
                     { t: 'Coworking Awaiting Approval', v: coworking.filter(needsApproval).length, i: Briefcase },
                     { t: 'Coworking Pending Payment', v: coworking.filter(c => c.status === 'pending' && !needsApproval(c)).length, i: Briefcase },
@@ -2323,7 +2377,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
       <h2 style={{ color: '#2B4C7E', fontWeight: '700', margin: 0 }}>Hall Inventory</h2>
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-        {(() => { const missing = REGIONAL_HALLS.filter(r => !halls.some(h => hallDistrict(h) === r.district && h.name === r.name)); return missing.length > 0 && (
+        {(() => { const missing = REGIONAL_HALLS.filter(r => (!hubOf || r.district === hubOf) && !halls.some(h => hallDistrict(h) === r.district && h.name === r.name)); return missing.length > 0 && (
           <button onClick={() => addRegionalHalls(missing)} style={{ ...btn, background: '#0f766e' }}>Add regional hub halls ({missing.length})</button>); })()}
         <button onClick={() => exportToExcel(halls, 'StartupTN_Halls')} style={btn}><Download size={18} /> Export Excel</button>
       </div>
@@ -2332,7 +2386,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     <form onSubmit={submitH} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
       <input type="text" placeholder="Hall Name *" value={hForm.name} onChange={(e) => setHForm({ ...hForm, name: e.target.value })} required style={inp} />
       <select value={hForm.district} onChange={(e) => setHForm({ ...hForm, district: e.target.value })} required style={inp}>
-        {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+        {hubChoices.map(d => <option key={d} value={d}>{d}</option>)}
       </select>
       <select value={hForm.kind} onChange={(e) => setHForm({ ...hForm, kind: e.target.value })} style={inp}>
         <option value="">Type (optional)</option>
@@ -2344,7 +2398,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <option value="unavailable">Unavailable</option>
       </select>
       <button type="submit" style={{ ...btn, gridColumn: '1 / -1' }}>{editH ? 'Update' : 'Add'} Hall</button>
-      {editH && <button type="button" onClick={() => { setEditH(null); setHForm({ name: '', capacity: '', avail: 'available', district: 'Chennai', kind: '' }); }} style={{ ...btn, gridColumn: '1 / -1', background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>}
+      {editH && <button type="button" onClick={() => { setEditH(null); setHForm({ name: '', capacity: '', avail: 'available', district: hubOf || 'Chennai', kind: '' }); }} style={{ ...btn, gridColumn: '1 / -1', background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>}
     </form>
     <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>All Halls ({halls.length})</h3>
     {halls.length > 0 ? (
@@ -2739,7 +2793,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <input type="number" value={editC.seats} onChange={e => setEditC({...editC, seats: e.target.value})} style={inp} /></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>District</label>
         <select value={districtOf(editC)} onChange={e => setEditC({...editC, district: e.target.value, seatNos: e.target.value === districtOf(editC) ? seatsOf(editC) : []})} style={inp}>
-          {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+          {hubChoices.map(d => <option key={d} value={d}>{d}</option>)}
         </select></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Seat numbers</label>
         <div style={{ ...inp, background: '#f9fafb', color: '#6b7280' }}>{seatsOf(editC).join(', ') || 'Not allocated'}</div>
@@ -2794,9 +2848,28 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   />
 )}
 
-{tab === 'admin-r' && isAdmin && (() => {
-  const TOTAL_SEATS = seatPoolOf('Chennai').length;
-  const chennaiOcc = seatOccupancy(coworking, 'Chennai');
+{tab === 'admin-r' && isAdmin && ((bookings, coworking, allBookings, allCoworking) => {
+  // ----- hub-wise figures (always from all hubs) -----
+  const bookingHub = (b) => normDistrict(b.district) || hallDistrict(halls.find(h => h.id === b.hallId));
+  const occOf = (list, d) => {
+    const occ = seatOccupancy(list, d);
+    const n = Object.keys(occ).length;
+    const cnt = list.filter(c => holdsSeats(c) && districtOf(c) === d).reduce((t, c) => t + (parseInt(c.seats, 10) || 0), 0);
+    return { occ, n, occupied: n > 0 ? n : cnt };
+  };
+  const hubRows = DISTRICTS.map(d => {
+    const cap = seatPoolOf(d).length;
+    const { occupied } = occOf(allCoworking, d);
+    const cw = allCoworking.filter(c => districtOf(c) === d);
+    const bk = allBookings.filter(b => bookingHub(b) === d);
+    const bkOk = bk.filter(b => b.status === 'approved');
+    const hours = bkOk.reduce((t, b) => { if (b.start && b.end) { const [sh, sm] = b.start.split(':').map(Number); const [eh, em] = b.end.split(':').map(Number); return t + ((eh * 60 + em) - (sh * 60 + sm)) / 60; } return t; }, 0);
+    return { hub: d, closed: CLOSED_HUBS.includes(d), cap, occupied, avail: Math.max(0, cap - occupied), pct: cap ? Math.min(100, Math.round(occupied / cap * 100)) : 0,
+      companies: new Set(cw.filter(c => holdsSeats(c)).map(c => c.company || c.name)).size, requests: cw.length, awaiting: cw.filter(c => c.status === 'pending').length,
+      halls: halls.filter(h => hallDistrict(h) === d).length, bookings: bk.length, approved: bkOk.length, pending: bk.filter(b => b.status === 'pending').length, hours: Math.round(hours) };
+  });
+  const TOTAL_SEATS = reportHub ? seatPoolOf(reportHub).length : coworkDistricts().reduce((t, d) => t + seatPoolOf(d).length, 0);
+  const chennaiOcc = seatOccupancy(coworking, reportHub || 'Chennai'); // used for the seat map (single hub only)
   const WORK_HOURS = 8;
 
   const parseId = (id) => {
@@ -2825,8 +2898,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   },0);
 
   const numbered = Object.keys(chennaiOcc).length;
-  const seatsOccupied  = numbered > 0 ? numbered : approvedCowork.filter(c=>districtOf(c)==='Chennai').reduce((s,c)=>s+parseInt(c.seats||0),0);
-  const cwOccPct       = Math.min(100,Math.round((seatsOccupied/TOTAL_SEATS)*100));
+  const seatsOccupied  = reportHub ? occOf(coworking, reportHub).occupied : coworkDistricts().reduce((t, d) => t + occOf(coworking, d).occupied, 0);
+  const cwOccPct       = TOTAL_SEATS ? Math.min(100,Math.round((seatsOccupied/TOTAL_SEATS)*100)) : 0;
   const hallApprovalPct= bookings.length>0?Math.round((approvedBookings.length/bookings.length)*100):0;
   const cwApprovalPct  = coworking.length>0?Math.round((approvedCowork.length/coworking.length)*100):0;
 
@@ -2896,13 +2969,94 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   const barFill  = (p,c) => ({ height:'100%', width:`${Math.min(100,p)}%`, background:c, borderRadius:'5px' });
   const secHead  = { color:'#2B4C7E', fontWeight:'700', fontSize:'1rem', margin:'0 0 1rem', paddingBottom:'0.5rem', borderBottom:'2px solid #e5e7eb' };
 
+
+  // Download the dashboard exactly as shown, as a PDF (each section kept whole where it fits a page)
+  const downloadReportPdf = async (e) => {
+    const btn = e.currentTarget; const label = btn.innerHTML; btn.disabled = true; btn.textContent = 'Preparing PDF...';
+    try {
+      const root = document.getElementById('report-root');
+      const nodes = [...root.querySelectorAll('[data-pdf]')];
+      const { default: html2canvas } = await import('html2canvas');
+      const { jsPDF } = await import('jspdf');
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const W = 210, H = 297, M = 10, cw = W - 2 * M;
+      pdf.setFontSize(16); pdf.setTextColor(43, 76, 126); pdf.text('StartupTN - Reports & Analytics' + (reportHub ? ' - ' + reportHub + ' hub' : ' - all hubs'), M, M + 6);
+      pdf.setFontSize(9); pdf.setTextColor(107, 114, 128); pdf.text(`Generated on ${new Date().toLocaleString()}`, M, M + 12);
+      let y = M + 18;
+      for (const n of nodes) {
+        const canvas = await html2canvas(n, { scale: 2, backgroundColor: '#ffffff', useCORS: true });
+        const h = canvas.height * cw / canvas.width;
+        if (y + h <= H - M) { pdf.addImage(canvas.toDataURL('image/png'), 'PNG', M, y, cw, h); y += h + 4; continue; }
+        if (h <= H - 2 * M) { pdf.addPage(); y = M; pdf.addImage(canvas.toDataURL('image/png'), 'PNG', M, y, cw, h); y += h + 4; continue; }
+        // taller than one page (long tables): slice it
+        const pxPerMm = canvas.width / cw; let done = 0;
+        while (done < canvas.height) {
+          if (y > H - M - 20) { pdf.addPage(); y = M; }
+          const sliceMm = Math.min((H - M - y), (canvas.height - done) / pxPerMm);
+          const slicePx = Math.round(sliceMm * pxPerMm);
+          const part = document.createElement('canvas'); part.width = canvas.width; part.height = slicePx;
+          part.getContext('2d').drawImage(canvas, 0, done, canvas.width, slicePx, 0, 0, canvas.width, slicePx);
+          pdf.addImage(part.toDataURL('image/png'), 'PNG', M, y, cw, slicePx / pxPerMm);
+          done += slicePx; y += slicePx / pxPerMm + 4;
+          if (done < canvas.height) { pdf.addPage(); y = M; }
+        }
+      }
+      pdf.save(`StartupTN_Dashboard_${new Date().toISOString().slice(0, 10)}.pdf`);
+    } catch (err) { console.error(err); alert('Could not create the PDF.'); }
+    btn.disabled = false; btn.innerHTML = label;
+  };
+
+  // Download the whole report as one Excel file (one sheet per section)
+  const downloadReport = () => {
+    const wb = XLSX.utils.book_new();
+    const add = (name, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), name);
+    add('Overview', [
+      ['StartupTN - Reports & Analytics' + (reportHub ? ' - ' + reportHub + ' hub' : ' - all hubs'), ''],
+      ['Generated on', new Date().toLocaleString()],
+      [],
+      ['All-time overview', 'Total', 'Live', 'Archived / detail'],
+      ['Visitors', visitors.length + arcV, visitors.length, arcV],
+      ['Hall bookings', bookings.length + arcB, bookings.length, `Approved: ${approvedBookings.length}`],
+      ['Coworking', coworking.length + arcC, coworking.length, `Approved: ${approvedCowork.length}`],
+      ['Events', events.length, '', `Registrations: ${events.reduce((t, e) => t + (e.regs?.length || 0), 0)}`],
+      ['Members registered', coworkingMembers.length, '', ''],
+      ['Feedback responses', feedbacks.length, '', avgRating ? `Average rating: ${avgRating}` : 'No ratings yet'],
+      [],
+      ['Occupancy & approval', 'Value'],
+      ['Coworking occupancy (%)', cwOccPct],
+      ['Seats occupied', seatsOccupied],
+      ['Seats available', TOTAL_SEATS - seatsOccupied],
+      ['Seat capacity', TOTAL_SEATS],
+      ['Hall booking approval (%)', hallApprovalPct],
+      ['Coworking approval (%)', cwApprovalPct],
+      ['Hall bookings - approved', approvedBookings.length],
+      ['Hall bookings - pending', pendingBookings.length],
+      ['Hall bookings - rejected', rejectedBookings.length],
+      ['Total hours booked (approved)', Math.round(totalHoursBooked)]
+    ]);
+    add('Hub-wise', [['Hub', 'Seats', 'Occupied', 'Available', 'Occupancy %', 'Companies', 'Requests', 'Awaiting', 'Halls', 'Hall bookings', 'Approved', 'Pending', 'Hours booked'],
+      ...hubRows.map(r => [r.hub + (r.closed ? ' (closed)' : ''), r.cap, r.occupied, r.cap ? r.avail : '', r.cap ? r.pct : '', r.companies, r.requests, r.awaiting, r.halls, r.bookings, r.approved, r.pending, r.hours])]);
+    if (hallStats.length) add('Hall-wise', [['Hall', 'Bookings', 'Hours used'], ...hallStats.map(h => [h.name, h.count, Math.round(h.hours)])]);
+    if (cwStats.length) add('Coworking by company', [['Company', 'Seats occupied', 'Bookings', '% of capacity'], ...cwStats.map(c => [c.name, c.seats, c.bookings, Math.round((c.seats / TOTAL_SEATS) * 100)])]);
+    if (months.length) add('Monthly', [['Month', 'Visitors', 'Bookings', 'Approved', 'Rejected', 'Coworking', 'CW approved'], ...months.map(m => [m.ym, m.v, m.b, m.ba, m.b - m.ba, m.c, m.ca])]);
+    if (monthlyArchives.length) add('Archive history', [['Month', 'Visitors', 'Bookings', 'Approved', 'Coworking', 'CW approved', 'Archived on'],
+      ...[...monthlyArchives].sort((a, b) => b.month.localeCompare(a.month)).map(a => [a.label, a.visitors?.total || 0, a.bookings?.total || 0, a.bookings?.approved || 0, a.coworking?.total || 0, a.coworking?.approved || 0, a.archivedAt])]);
+    XLSX.writeFile(wb, `StartupTN_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
   return (
-    <div style={card}>
+    <div style={card} id="report-root">
 
       {/* ── HEADER ── */}
       <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'2rem', flexWrap:'wrap', gap:'1rem' }}>
         <h2 style={{ color:'#2B4C7E', fontWeight:'700', margin:0 }}>📊 Reports & Analytics</h2>
         <div style={{ display:'flex', gap:'0.75rem', alignItems:'center', flexWrap:'wrap' }}>
+          <select value={reportHub} onChange={e=>setReportHub(e.target.value)} style={{ ...inp, maxWidth:'190px' }} title="Show the report for one hub">
+            <option value="">All hubs</option>
+            {DISTRICTS.map(d=><option key={d} value={d}>{d}</option>)}
+          </select>
+          <button onClick={downloadReport} style={{ ...btn, display:'flex', alignItems:'center', gap:'0.5rem' }}><Download size={18} /> Download Excel</button>
+          <button onClick={downloadReportPdf} style={{ ...btn, display:'flex', alignItems:'center', gap:'0.5rem', background:'#7c3aed' }}><Download size={18} /> Download PDF</button>
           <input type="month" value={archiveMonth} onChange={e=>setArchiveMonth(e.target.value)} style={{ ...inp, maxWidth:'180px' }} max={new Date().toISOString().slice(0,7)} />
           <button onClick={handleArchiveAndClear} disabled={archiving||!archiveMonth} style={{ ...btn, background:archiving?'#9ca3af':'#F5A623' }}>
             {archiving?'Archiving...':'📦 Archive & Clear'}
@@ -2911,6 +3065,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       </div>
 
       {/* ── ALL-TIME KPI CARDS ── */}
+      <div data-pdf="1">
       <h3 style={secHead}>📈 All-Time Overview</h3>
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(150px, 1fr))', gap:'1rem', marginBottom:'2rem' }}>
         {[
@@ -2929,8 +3084,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           </div>
         ))}
       </div>
+      </div>
 
       {/* ── OCCUPANCY RATES ── */}
+      <div data-pdf="1">
       <h3 style={secHead}>🎯 Occupancy & Approval Rates</h3>
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(260px, 1fr))', gap:'1rem', marginBottom:'2rem' }}>
 
@@ -2947,9 +3104,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <span style={{ color:'#6b7280' }}>Capacity: <strong style={{ color:'#1f2937' }}>{TOTAL_SEATS} seats</strong></span>
             <span style={{ color:'#6b7280' }}>Companies: <strong style={{ color:'#1f2937' }}>{cwStats.length}</strong></span>
           </div>
-          {/* Seat map */}
+          {/* Seat map (single hub) */}
+          {reportHub && <>
           <div style={{ display:'grid', gridTemplateColumns:'repeat(7,1fr)', gap:'4px', marginTop:'1rem' }}>
-            {seatPoolOf('Chennai').map((seat,i)=>{
+            {seatPoolOf(reportHub).map((seat,i)=>{
               const occupied = numbered>0 ? !!chennaiOcc[seat] : i<seatsOccupied;
               return <div key={seat} title={chennaiOcc[seat] ? `${seat} · ${chennaiOcc[seat].company}` : seat} style={{ aspectRatio:'1', borderRadius:'4px', background:occupied?'#2B4C7E':'#e5e7eb', display:'flex', alignItems:'center', justifyContent:'center', fontSize:'9px', color:occupied?'#fff':'#9ca3af', fontWeight:'600' }}>{i+1}</div>;
             })}
@@ -2958,6 +3116,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <span><span style={{ display:'inline-block', width:'10px', height:'10px', background:'#2B4C7E', borderRadius:'2px', marginRight:'3px' }} />Occupied</span>
             <span><span style={{ display:'inline-block', width:'10px', height:'10px', background:'#e5e7eb', borderRadius:'2px', marginRight:'3px' }} />Available</span>
           </div>
+          </>}
         </div>
 
         {/* Hall utilization */}
@@ -3008,10 +3167,49 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           </div>
         )}
       </div>
+      </div>
+
+      {/* ── HUB-WISE ── */}
+      <div data-pdf="1" style={{ marginBottom:'2rem' }}>
+        <h3 style={secHead}>🗺️ Hub-wise Summary</h3>
+        <div style={{ overflowX:'auto', borderRadius:'10px', border:'1px solid #e5e7eb' }}>
+          <table style={{ width:'100%', borderCollapse:'collapse', fontSize:'0.82rem' }}>
+            <thead>
+              <tr style={{ background:'#2B4C7E', color:'#fff' }}>
+                {['Hub','Seats','Occupied','Available','Occupancy','Companies','Requests','Awaiting','Halls','Hall bookings','Approved','Hours'].map(h=>(
+                  <th key={h} style={{ padding:'0.65rem 0.75rem', textAlign:'left', fontWeight:'600', whiteSpace:'nowrap' }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {hubRows.map((r,i)=>(
+                <tr key={r.hub} style={{ borderBottom:'1px solid #e5e7eb', background: reportHub===r.hub ? 'rgba(147,197,253,0.25)' : (i%2===0?'#fff':'#f9fafb'), opacity: r.closed ? 0.6 : 1 }}>
+                  <td style={{ padding:'0.65rem 0.75rem', color:'#2B4C7E', fontWeight:'600' }}>{r.hub}{r.closed ? ' (closed)' : ''}</td>
+                  <td style={{ padding:'0.65rem 0.75rem' }}>{r.cap || '-'}</td>
+                  <td style={{ padding:'0.65rem 0.75rem', fontWeight:'600' }}>{r.occupied}</td>
+                  <td style={{ padding:'0.65rem 0.75rem', color:'#059669' }}>{r.cap ? r.avail : '-'}</td>
+                  <td style={{ padding:'0.65rem 0.75rem', minWidth:'110px' }}>{r.cap ? (
+                    <div style={{ display:'flex', alignItems:'center', gap:'6px' }}>
+                      <div style={{ ...barBg, flex:1, margin:0 }}><div style={barFill(r.pct, pctColor(r.pct))} /></div>
+                      <span style={{ fontWeight:'600', minWidth:'32px' }}>{r.pct}%</span>
+                    </div>) : '-'}</td>
+                  <td style={{ padding:'0.65rem 0.75rem' }}>{r.companies}</td>
+                  <td style={{ padding:'0.65rem 0.75rem' }}>{r.requests}</td>
+                  <td style={{ padding:'0.65rem 0.75rem', color: r.awaiting ? '#b45309' : '#6b7280' }}>{r.awaiting}</td>
+                  <td style={{ padding:'0.65rem 0.75rem' }}>{r.halls}</td>
+                  <td style={{ padding:'0.65rem 0.75rem' }}>{r.bookings}</td>
+                  <td style={{ padding:'0.65rem 0.75rem', color:'#059669', fontWeight:'600' }}>{r.approved}</td>
+                  <td style={{ padding:'0.65rem 0.75rem' }}>{r.hours}h</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       {/* ── PER-HALL BREAKDOWN ── */}
       {hallStats.length > 0 && (
-        <div style={{ marginBottom:'2rem' }}>
+        <div data-pdf="1" style={{ marginBottom:'2rem' }}>
           <h3 style={secHead}>🏢 Hall-wise Utilization</h3>
           <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(200px, 1fr))', gap:'1rem' }}>
             {hallStats.map(h=>{
@@ -3034,7 +3232,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 
       {/* ── COWORKING BY COMPANY ── */}
       {cwStats.length > 0 && (
-        <div style={{ marginBottom:'2rem' }}>
+        <div data-pdf="1" style={{ marginBottom:'2rem' }}>
           <h3 style={secHead}>🪑 Coworking by Company</h3>
           <div style={{ overflowX:'auto', borderRadius:'10px', border:'1px solid #e5e7eb' }}>
             <table style={{ width:'100%', borderCollapse:'collapse', fontSize:'0.85rem' }}>
@@ -3070,7 +3268,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 
       {/* ── MONTHLY BREAKDOWN ── */}
       {months.length > 0 && (
-        <div style={{ marginBottom:'2rem' }}>
+        <div data-pdf="1" style={{ marginBottom:'2rem' }}>
           <h3 style={secHead}>📅 Monthly Breakdown</h3>
           <div style={{ overflowX:'auto', borderRadius:'10px', border:'1px solid #e5e7eb' }}>
             <table style={{ width:'100%', borderCollapse:'collapse', fontSize:'0.85rem' }}>
@@ -3100,7 +3298,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       )}
 
       {/* ── ARCHIVE HISTORY ── */}
-      <div style={{ marginBottom:'2rem' }}>
+      <div data-pdf="1" style={{ marginBottom:'2rem' }}>
         <h3 style={secHead}>📦 Archive History ({monthlyArchives.length} months)</h3>
         {monthlyArchives.length === 0 ? (
           <p style={{ color:'#6b7280', fontStyle:'italic', fontSize:'0.9rem' }}>No archived months yet. Use the Archive & Clear tool above to save monthly summaries.</p>
@@ -3134,7 +3332,11 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 
     </div>
   );
-})()}
+})(
+  reportHub ? bookings.filter(b => (normDistrict(b.district) || hallDistrict(halls.find(h => h.id === b.hallId))) === reportHub) : bookings,
+  reportHub ? coworking.filter(c => districtOf(c) === reportHub) : coworking,
+  bookings, coworking
+)}
 
 {tab === 'feedback' && (
   <div style={card}>
@@ -3180,6 +3382,55 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <button type="submit" style={{ ...btn, width: '100%' }}>Submit Feedback</button>
       </div>
     </form>
+  </div>
+)}
+
+{tab === 'admin-hm' && isAdmin && !hubOf && (
+  <div style={card}>
+    <h2 style={{ color: '#2B4C7E', fontWeight: '700', margin: '0 0 0.5rem' }}>Hub Managers</h2>
+    <p style={{ color: '#6b7280', margin: '0 0 1.5rem', fontSize: '0.9rem' }}>A hub manager can approve and manage co-working requests, seat allocation, halls, hall bookings, members and agreements of <strong>their own hub only</strong>. They do not see visitors, events, feedback, reports or other hubs.</p>
+    <form onSubmit={async (e) => {
+      e.preventDefault();
+      const email = hmForm.email.trim().toLowerCase();
+      if (!/^\S+@\S+\.\S+$/.test(email)) { alert('Enter a valid e-mail address.'); return; }
+      if (!hmForm.hub) { alert('Choose the hub.'); return; }
+      try {
+        await saveHubManager({ email, name: hmForm.name.trim(), hub: hmForm.hub });
+        setHmList(await getHubManagers());
+        setHmForm({ email: '', name: '', hub: '' });
+        alert(`Saved. ${email} can now manage the ${hmForm.hub} hub.\n\nMake sure this e-mail has a login (Firebase Console -> Authentication -> Add user).`);
+      } catch (err) { console.error(err); alert('Could not save the hub manager!'); }
+    }} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+      <input type="email" placeholder="Login e-mail *" value={hmForm.email} onChange={e => setHmForm({ ...hmForm, email: e.target.value })} required style={inp} />
+      <input type="text" placeholder="Name" value={hmForm.name} onChange={e => setHmForm({ ...hmForm, name: e.target.value })} style={inp} />
+      <select value={hmForm.hub} onChange={e => setHmForm({ ...hmForm, hub: e.target.value })} required style={inp}>
+        <option value="">Choose hub *</option>
+        {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+      </select>
+      <button type="submit" style={btn}>Add / update manager</button>
+    </form>
+    {hmList.length === 0 ? (
+      <p style={{ color: '#6b7280', fontStyle: 'italic' }}>No hub managers yet.</p>
+    ) : (
+      <div style={{ overflowX: 'auto', borderRadius: '10px', border: '1px solid #e5e7eb' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
+          <thead><tr style={{ background: '#2B4C7E', color: '#fff' }}>{['Hub', 'Name', 'Login e-mail', ''].map(h => <th key={h} style={{ padding: '0.7rem 1rem', textAlign: 'left' }}>{h}</th>)}</tr></thead>
+          <tbody>
+            {[...hmList].sort((a, b) => String(a.hub).localeCompare(String(b.hub))).map((m, i) => (
+              <tr key={m.email} style={{ borderBottom: '1px solid #e5e7eb', background: i % 2 ? '#f9fafb' : '#fff' }}>
+                <td style={{ padding: '0.7rem 1rem', fontWeight: '600', color: '#2B4C7E' }}>{m.hub}</td>
+                <td style={{ padding: '0.7rem 1rem' }}>{m.name || '-'}</td>
+                <td style={{ padding: '0.7rem 1rem' }}>{m.email}</td>
+                <td style={{ padding: '0.7rem 1rem', textAlign: 'right' }}>
+                  <button onClick={async () => { if (!confirm(`Remove ${m.email} as ${m.hub} hub manager?\n\nThis turns the login into a full admin login unless you also delete it in Firebase Console -> Authentication.`)) return; try { await deleteHubManager(m.email); setHmList(await getHubManagers()); } catch (err) { console.error(err); alert('Could not remove!'); } }} style={{ padding: '0.35rem 0.8rem', background: 'rgba(220,38,38,0.08)', color: '#dc2626', border: '1px solid #dc2626', borderRadius: '6px', cursor: 'pointer' }}>Remove</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+    <p style={{ color: '#6b7280', marginTop: '1.25rem', fontSize: '0.85rem' }}><strong>To add a new manager:</strong> 1) Firebase Console → Authentication → Add user (e-mail + password), 2) add the same e-mail here with the hub, 3) share the login with them. A login that is not listed here is a full admin login.</p>
   </div>
 )}
 
@@ -3272,6 +3523,11 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             </div>
             <label style={{ ...L, marginTop: '0.75rem' }}>Registered office address</label>
             <textarea value={m.address} onChange={e => set({ address: e.target.value })} rows={2} style={{ ...inp, resize: 'vertical' }} />
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem', marginTop: '0.75rem', padding: '0.75rem', background: '#F9FAFB', borderRadius: '8px', border: '1px solid #e5e7eb' }}>
+              <div style={{ gridColumn: '1 / -1', color: '#2B4C7E', fontWeight: '600', fontSize: '0.85rem' }}>Where the co-working space is ({districtOf(m.c)} hub) — the agreement itself is with StartupTN Head Office, Chennai</div>
+              <div><label style={L}>Premises address</label><textarea value={m.premises} onChange={e => set({ premises: e.target.value })} rows={2} style={{ ...inp, resize: 'vertical' }} /></div>
+              <div><label style={L}>Building owner / authority (e.g. CMRL)</label><input value={m.building} onChange={e => set({ building: e.target.value })} style={inp} /></div>
+            </div>
             <label style={{ ...L, marginTop: '0.75rem' }}>Purpose of use</label>
             <input value={m.purpose} onChange={e => set({ purpose: e.target.value })} style={inp} />
             {m.type === 'short' ? (
@@ -3287,7 +3543,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#F0F9FF', borderRadius: '8px' }}>
                 <p style={{ margin: '0 0 0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Schedule B — monthly lease rent</p>
                 {hasSmartCard(m.c) && <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem' }}>{!smartCardOk(m.c) && <span style={{ color: '#b45309' }}>⚠ Smart Card not verified against the company name. </span>}
-                  <input type="checkbox" checked={m.concession} onChange={e => set({ concession: e.target.checked, rate: AGREEMENT.RATE_PER_SEAT * (e.target.checked ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) })} /> Apply {AGREEMENT.SMARTCARD_PCT}% Smart Card concession (Smart Card No. {m.c.smartCard})</label>}
+                  <input type="checkbox" checked={m.concession} onChange={e => set({ concession: e.target.checked, rate: hubRate(m.c) * (e.target.checked ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) })} /> Apply {AGREEMENT.SMARTCARD_PCT}% Smart Card concession (Smart Card No. {m.c.smartCard})</label>}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem' }}>
                   <div><label style={L}>Rent per seat (₹)</label><input type="number" min="0" step="0.01" value={m.rate} onChange={e => set({ rate: parseFloat(e.target.value) || 0 })} style={inp} /></div>
                   <div><label style={L}>× {seats} seat(s) (₹)</label><input readOnly value={inr(n.rent)} style={{ ...inp, background: '#f3f4f6' }} /></div>
