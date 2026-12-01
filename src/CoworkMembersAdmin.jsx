@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Search, Trash2 } from 'lucide-react';
 import { deleteCoworkingMember } from './firebaseUtils';
-import { companyKey, monthKeyOf, monthLabel, formatDate, statusMeta, needsApproval } from './coworkUtils';
+import { companyKey, monthKeyOf, monthLabel, formatDate, statusMeta, needsApproval, districtOf, seatsOf } from './coworkUtils';
 
 const cols = ['#', 'Booking ID', 'Name', 'Designation', 'Contact', 'Alt Contact', 'Email', 'Gender', 'Aadhar', 'DOB', 'Marital', 'Blood', "Father's Name", 'Permanent Addr', 'Comm Addr', 'Office Addr', 'Del'];
 const td = { padding: '0.5rem 0.75rem', color: '#6b7280' };
@@ -166,6 +166,7 @@ const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToEx
                             <p style={{ margin: '0.35rem 0 0', color: '#1f2937', fontSize: '0.9rem' }}>
                               <strong>Period:</strong> {formatDate(e.startDate)} → {formatDate(e.endDate)} &nbsp;|&nbsp; <strong>Seats:</strong> {e.seats}
                               {e.kind === 'current' && <> &nbsp;|&nbsp; <strong>Members:</strong> {team.length}</>}
+                              {e.kind === 'current' && <> &nbsp;|&nbsp; <strong>District:</strong> {districtOf(e.b)}{seatsOf(e.b).length > 0 && <> &nbsp;|&nbsp; <strong>Seat nos:</strong> {seatsOf(e.b).join(', ')}</>}</>}
                               {e.payment && <> &nbsp;|&nbsp; <strong>Paid:</strong> ₹{e.payment.amount} ({e.payment.mode}, Ref {e.payment.reference})</>}
                             </p>
                             {e.kind === 'current' && e.b.status === 'exited' && (e.b.exitDate || e.b.exitedOn) && <p style={{ margin: '0.25rem 0 0', color: '#6b7280', fontSize: '0.85rem' }}><strong>Exit date:</strong> {e.b.exitDate ? formatDate(e.b.exitDate) : e.b.exitedOn}</p>}

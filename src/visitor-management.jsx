@@ -5,10 +5,15 @@ import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from 'firebas
 import { auth } from './firebase';
 import CoworkPortal from './CoworkPortal';
 import CoworkMembersAdmin from './CoworkMembersAdmin';
-import { mailEnabled, sendPaymentConfirmation, sendAdminEmail } from './mailer';
+import SeatPlan from './SeatPlan';
+import { mailEnabled, sendPaymentConfirmation, sendAdminEmail, issueAgreement, checkSmartCard, getSignatures } from './mailer';
 import {
   daysUntil, formatDate, needsReminder, applyRenewal, statusMeta, isActive, isPaid, needsApproval,
-  companyKey, monthKeyOf, monthLabel, latestActivity, hallDateInfo, RENEWAL_WINDOW_DAYS
+  companyKey, monthKeyOf, monthLabel, latestActivity, hallDateInfo, RENEWAL_WINDOW_DAYS,
+  DISTRICTS, CLOSED_HUBS, coworkDistricts, hallDistrict, hallLabel, HALL_KINDS, REGIONAL_HALLS, districtOf, seatsOf, seatPoolOf, seatOccupancy, vacantSeats, holdsSeats, planInitialSeats,
+  AGREEMENT, agreementTypeOf, termText, hasSmartCard, ratePerSeat, monthlyRent, depositDue, needsDeposit, depositStatus,
+  agreementsOf, agreementForCycle, inr, smartCardOk
+, refProblems, canPullBack, pullBackVerification, normRef
 } from './coworkUtils';
 import {
   getVisitors, addVisitor, updateVisitor, deleteVisitor,
@@ -29,7 +34,13 @@ const VisitorManagementSystem = () => {
   const [tab, setTab] = useState('home');
   const [loginData, setLoginData] = useState({ user: '', pass: '' });
   const [emailModal, setEmailModal] = useState(null);
+  const [verifyModal, setVerifyModal] = useState(null);
   const [emailSending, setEmailSending] = useState(false);
+  const [seatModal, setSeatModal] = useState(null);       // seat allocation dialog (approve / renewal / change)
+  const [initSeatModal, setInitSeatModal] = useState(false); // one-time seat numbers for existing companies
+  const [seatMapOpen, setSeatMapOpen] = useState(false);
+  const [seatMapDistrict, setSeatMapDistrict] = useState('Chennai');
+  const [districtFilter, setDistrictFilter] = useState('');
   
   const [visitors, setVisitors] = useState([]);
   const [events, setEvents] = useState([]);
@@ -59,12 +70,12 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   
   const [vForm, setVForm] = useState({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', accompanying: [] });
   const [eForm, setEForm] = useState({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '' });
-  const [hForm, setHForm] = useState({ name: '', capacity: '', avail: 'available' });
+  const [hForm, setHForm] = useState({ name: '', capacity: '', avail: 'available', district: 'Chennai', kind: '' });
   const [bForm, setBForm] = useState({ 
     hallId: '', hallName: '', organizerName: '', email: '', 
     phone: '', countryCode: '+91', organization: '', purpose: '', 
     date: '', start: '', end: '', attendees: '', req: '',
-    address: '', gstin: '', smartCard: ''
+    address: '', gstin: '', smartCard: '', district: ''
   });
   const [cForm, setCForm] = useState({ 
     name: '', email: '', phone: '', countryCode: '+91', alternatePhone: '',
@@ -95,6 +106,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   const [tagCow, setTagCow] = useState(seenCow);   // "NEW" tags stay visible while you are on the tab
   const [tagFb, setTagFb] = useState(seenFb);
   const badgeStyle = { position: 'absolute', top: '6px', right: '6px', background: '#dc2626', color: '#fff', borderRadius: '9px', minWidth: '18px', height: '18px', padding: '0 4px', fontSize: '0.7rem', display: 'flex', alignItems: 'center', justifyContent: 'center' };
+  const [agrModal, setAgrModal] = useState(null); // admin 'Issue agreement' dialog
   const [exitModal, setExitModal] = useState(null); // { c, date, note } - admin 'Mark Exited' dialog
   const [monthlyArchives, setMonthlyArchives] = useState([]);
   const [archiveMonth, setArchiveMonth] = useState('');
@@ -150,6 +162,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   };
   
   // Check hall availability
+  // Halls open for public booking, grouped by hub
+  const openHalls = halls.filter(h => h.avail === 'available' && !CLOSED_HUBS.includes(hallDistrict(h)));
+  const hallHubs = DISTRICTS.filter(d => openHalls.some(h => hallDistrict(h) === d));
+  const hubHalls = openHalls.filter(h => hallDistrict(h) === bForm.district);
   const isHallAvailable = (hallId, date) => {
     const approvedBookings = bookings.filter(b => 
       b.hallId === hallId && 
@@ -234,7 +250,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       
       const matchesStatus = coworkingStatusFilter === 'all' || c.status === coworkingStatusFilter;
       
-      return matchesSearch && matchesStatus && matchesQuick(c);
+      return matchesSearch && matchesStatus && matchesQuick(c) && (!districtFilter || districtOf(c) === districtFilter);
     });
   };
 
@@ -428,6 +444,22 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     }
   };
   
+  // One-click: add the halls / meeting rooms of the regional hubs that are not in the inventory yet
+  const addRegionalHalls = async (missing) => {
+    const hubs = [...new Set(missing.map(m => m.district))].join(', ');
+    if (!confirm(`Add ${missing.length} halls / meeting rooms for: ${hubs}?\n\nCapacities that were not provided stay blank; you can edit them afterwards.`)) return;
+    try {
+      let list = [...halls];
+      for (const m of missing) {
+        const h = { id: generateId('H', list), name: m.name, district: m.district, kind: m.kind, capacity: m.capacity === '' ? '' : String(m.capacity), avail: 'available', created: new Date().toLocaleString() };
+        const added = await addHall(h);
+        list = [...list, { ...h, firebaseId: added.id }];
+      }
+      setHalls(list);
+      alert(`Added ${missing.length} halls / meeting rooms.`);
+    } catch (e) { console.error(e); alert('Error adding halls. Some may have been added; reload and check the list.'); }
+  };
+
   const submitH = async (e) => { 
     e.preventDefault(); 
     
@@ -446,7 +478,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         setHalls([...halls, { ...h, firebaseId: newHall.id }]);
       }
       
-      setHForm({ name: '', capacity: '', avail: 'available' }); 
+      setHForm({ name: '', capacity: '', avail: 'available', district: 'Chennai', kind: '' }); 
       setEditH(null); 
       alert('Hall saved! Hall ID: ' + h.id);
     } catch (error) {
@@ -455,6 +487,19 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     }
   };
   
+  // Smart Card number must belong to the company named in the form (>= 80% name match, checked on the server)
+  const checkCard = async (card, name) => {
+    const t = String(card || '').trim().toUpperCase();
+    if (!t) return { ok: true, card: '', check: null };
+    const r = await checkSmartCard({ card: t, name });
+    const now = new Date().toISOString();
+    if (!r.ok) return { ok: true, card: t, check: { status: 'unchecked', checkedOn: now } };
+    if (r.status === 'verified') return { ok: true, card: t, check: { status: 'verified', score: r.score, checkedOn: now } };
+    if (r.status === 'mismatch') alert(`The Smart Card number ${t} does not match the name "${name}".\n\nPlease enter the company / applicant name as it is on your StartupTN Smart Card, or clear the Smart Card field.`);
+    else alert(`The Smart Card number ${t} was not found in the StartupTN Smart Card records.\n\nPlease check the number, or clear the Smart Card field.`);
+    return { ok: false };
+  };
+
   const submitB = once(async (e) => { 
     e.preventDefault(); 
     const bookingDate = new Date(bForm.date);
@@ -470,6 +515,9 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       alert('Please enter a valid 10-digit mobile number');
       return;
     }
+    if (!bForm.district) { alert('Please select the hub / location.'); return; }
+    const scB = await checkCard(bForm.smartCard, bForm.organization);
+    if (!scB.ok) return;
     
     try {
       const freshB = await getBookings();
@@ -483,6 +531,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       const b = { 
         id: generateId('B', freshB), 
         ...bForm, 
+        smartCard: scB.card, smartCardCheck: scB.check,
         fullPhone: bForm.countryCode + bForm.phone,
         status: 'pending', 
         submitted: new Date().toLocaleString() 
@@ -491,7 +540,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       const newBooking = await addBooking(b);
       setBookings([...bookings, newBooking]);
       
-      setBForm({ hallId: '', hallName: '', organizerName: '', email: '', phone: '', countryCode: '+91', organization: '', purpose: '', date: '', start: '', end: '', attendees: '', req: '', address: '', gstin: '', smartCard: '' });
+      setBForm({ hallId: '', hallName: '', organizerName: '', email: '', phone: '', countryCode: '+91', organization: '', purpose: '', date: '', start: '', end: '', attendees: '', req: '', address: '', gstin: '', smartCard: '', district: '' });
       alert('Booking submitted! Booking ID: ' + b.id); 
       setTab('home');
     } catch (error) {
@@ -502,6 +551,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 
   const submitC = once(async (e) => { 
     e.preventDefault(); 
+    if (!cForm.district) { alert('Please select the district where you want the coworking space.'); return; }
     const startDate = new Date(cForm.startDate);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -521,8 +571,11 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       return;
     }
     
+    const scC = await checkCard(cForm.smartCard, cForm.company);
+    if (!scC.ok) return;
+
     // Same company already registered? Point them to their existing ID instead of creating a second one.
-    const existing = coworking.find(x => companyKey(x.company) === companyKey(cForm.company) && x.status !== 'rejected' && x.status !== 'exited');
+    const existing = coworking.find(x => companyKey(x.company) === companyKey(cForm.company) && districtOf(x) === cForm.district && x.status !== 'rejected' && x.status !== 'exited');
     if (existing) {
       if (confirm(`"${existing.company}" is already registered with Coworking ID ${existing.id}.\n\nTo continue the service, renew with the same ID (no new registration needed).\n\nOK = open my existing ID\nCancel = register a new, separate entry anyway`)) {
         setPortalId(existing.id);
@@ -535,7 +588,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       // The Coworking ID is permanent: it is used for payment, member registration and every renewal.
       const freshC = await getCoworking();
       const dupC = freshC.find(x => x.status !== 'rejected' && x.status !== 'exited' &&
-        companyKey(x.company) === companyKey(cForm.company) && norm(x.name) === norm(cForm.name) &&
+        companyKey(x.company) === companyKey(cForm.company) && districtOf(x) === cForm.district && norm(x.name) === norm(cForm.name) &&
         x.startDate === cForm.startDate && x.endDate === cForm.endDate);
       if (dupC) {
         alert(`Already registered with Coworking ID ${dupC.id}.\n\nUse the same ID for payment, members and renewals.`);
@@ -546,6 +599,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       const c = { 
         id: generateId('C', freshC), 
         ...cForm, 
+        smartCard: scC.card, smartCardCheck: scC.check,
         fullPhone: cForm.countryCode + cForm.phone,
         status: 'pending',
         approvalStatus: 'pending',
@@ -555,13 +609,14 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         history: [],
         renewal: null,
         reminderSentFor: null,
+        seatNos: [],
         submitted: new Date().toLocaleString() 
       };
       
       const newCoworking = await addCoworking(c);
       setCoworking([...coworking, newCoworking]);
       
-      setCForm({ name: '', email: '', phone: '', countryCode: '+91', alternatePhone: '', company: '', designation: '', gender: '', seats: '', startDate: '', endDate: '', purpose: '', address: '', gstin: '', smartCard: '' }); 
+      setCForm({ name: '', email: '', phone: '', countryCode: '+91', alternatePhone: '', company: '', designation: '', gender: '', seats: '', startDate: '', endDate: '', purpose: '', address: '', gstin: '', smartCard: '', district: '' }); 
       alert('Registration received! Your permanent Coworking ID is ' + c.id + '\n\nKeep this ID safe: you need it for payment, member registration and renewals.\nNext step: StartupTN will review and approve your request. Once approved you can pay using this same ID.'); 
       setPortalId(c.id);
       setTab('cowork-manage');
@@ -780,12 +835,53 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   };
 
   // Step 1 of the flow: approve a new request. Only then can the client pay with their Coworking ID.
-  const approveCowork = async (c, msg = '') => {
+  // Seats must still be free when saved (another admin may have just allocated them)
+  const seatsClash = async (c, seatNos) => {
+    const fresh = await getCoworking();
+    const occ = seatOccupancy(fresh, districtOf(c), c.id);
+    return seatNos.filter(x => occ[x]);
+  };
+
+  const approveCowork = async (c, msg = '', seatNos = []) => {
     try {
-      await saveCowork({ ...c, approvalStatus: 'approved', approvedOn: new Date().toLocaleString(), approvalMsg: msg });
+      const clash = await seatsClash(c, seatNos);
+      if (clash.length) { alert(`These seats were just taken by another booking: ${clash.join(', ')}.\nPlease allocate different seats.`); return; }
+      await saveCowork({ ...c, approvalStatus: 'approved', approvedOn: new Date().toLocaleString(), approvalMsg: msg, seatNos, seatsAllocatedOn: new Date().toLocaleString() });
       sendEmail(c.email, 'Coworking Space Request Approved - Next: Payment - StartupTN',
-        `Dear ${c.name},\n\nYour coworking space request has been APPROVED.\n\nCoworking ID: ${c.id}\nPeriod: ${formatDate(c.startDate)} to ${formatDate(c.endDate)}\nSeats requested: ${c.seats}\n\n${msg ? `Note: ${msg}\n\n` : ''}Next step - please complete the payment using your Coworking ID here:\n${portalLink(c.id)}\n\nYour seats are allotted once the payment is verified, after which you can register your team members.\n\nBest regards,\nStartupTN Team`);
+        `Dear ${c.name},\n\nYour coworking space request has been APPROVED.\n\nCoworking ID: ${c.id}\nDistrict: ${districtOf(c)}\nPeriod: ${formatDate(c.startDate)} to ${formatDate(c.endDate)}\nSeats: ${c.seats}${seatNos.length ? `\nSeat numbers: ${seatNos.join(', ')}` : ''}\n\n${msg ? `Note: ${msg}\n\n` : ''}Next step - please complete the payment using your Coworking ID here:\n${portalLink(c.id)}\n\nYour seats are reserved for you and are confirmed once the payment is verified, after which you can register your team members.\n\nBest regards,\nStartupTN Team`);
     } catch (error) { console.error(error); alert('Error approving request!'); }
+  };
+
+  // Change (or first-time allocate) the seat numbers of a running booking
+  const saveSeats = async (c, seatNos) => {
+    try {
+      const clash = await seatsClash(c, seatNos);
+      if (clash.length) { alert(`These seats were just taken by another booking: ${clash.join(', ')}.\nPlease choose different seats.`); return; }
+      await saveCowork({ ...c, seatNos, seatsAllocatedOn: new Date().toLocaleString() });
+      alert(`Seats saved for ${c.company}: ${seatNos.join(', ') || 'none'}`);
+    } catch (error) { console.error(error); alert('Error saving seats!'); }
+  };
+
+  const openSeatModal = (c, mode) => {
+    const need = parseInt(c.seats, 10) || 0;
+    setSeatModal({
+      mode, rec: c, needed: need, selected: seatsOf(c).slice(0, need), manual: seatsOf(c).join(', '), msg: '',
+      onConfirm: (seats, msg) => (mode === 'approve' ? approveCowork(c, msg, seats) : saveSeats(c, seats))
+    });
+  };
+
+  // One-time: seat numbers for the companies that are already in the system
+  const applyInitialSeats = async () => {
+    const plan = planInitialSeats(coworking).filter(p => !p.problem && !p.already);
+    let n = 0;
+    try {
+      for (const p of plan) for (const a of p.assignments) {
+        await saveCowork({ ...a.rec, seatNos: a.seatNos, seatsAllocatedOn: a.rec.seatsAllocatedOn || new Date().toLocaleString() });
+        n++;
+      }
+      alert(`Seat numbers saved for ${n} booking(s).`);
+      setInitSeatModal(false);
+    } catch (error) { console.error(error); alert(`Stopped after ${n} booking(s): error while saving. Please try again.`); }
   };
 
   // Verify a submitted payment (or record an offline one) for the first cycle or a pending renewal
@@ -803,18 +899,32 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     }
   };
 
-  const verifyPayment = async (id, offline = null) => {
+  const verifyPayment = async (id, offline = null, seatsOverride = null, recOverride = null) => {
     try {
-      const c = coworking.find(x => x.id === id);
+      const c = recOverride || coworking.find(x => x.id === id);
       if (!c) return;
       const now = new Date().toLocaleString();
       const isRenewal = !!c.renewal;
+      // A renewal that changes the number of seats: the admin confirms which seats are kept / released / added
+      if (isRenewal && seatsOverride === null && seatPoolOf(districtOf(c)).length) {
+        const need = parseInt(c.renewal.newSeats, 10) || 0;
+        const cur = seatsOf(c);
+        if (cur.length !== need) {
+          setSeatModal({ mode: 'renewal', rec: c, needed: need, selected: cur.slice(0, need), manual: '', msg: '',
+            onConfirm: (seats) => verifyPayment(id, offline, seats, c) });
+          return;
+        }
+      }
+      if (isRenewal && seatsOverride) {
+        const clash = await seatsClash(c, seatsOverride);
+        if (clash.length) { alert(`These seats were just taken by another booking: ${clash.join(', ')}.\nPlease verify again and choose different seats.`); return; }
+      }
       const payment = offline
         ? { ...offline, submittedOn: new Date().toISOString(), verifiedOn: now }
         : { ...(isRenewal ? c.renewal.payment : c.payment), verifiedOn: now };
 
       if (isRenewal) {
-        const updated = applyRenewal({ ...c, renewal: { ...c.renewal, payment } }, now);
+        const updated = applyRenewal({ ...c, renewal: { ...c.renewal, payment } }, now, seatsOverride || seatsOf(c));
         // Members ticked as leaving are flagged removed (kept for history)
         const leaving = coworkingMembers.filter(m => c.renewal.removeIds.includes(m.firebaseId));
         const flag = { removed: true, removedOn: now, removedReason: 'renewal' };
@@ -836,11 +946,46 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     }
   };
 
+  // Show the payment details (and any duplicate-reference warning) before verifying
+  const askVerify = (c) => {
+    const isRenewal = !!c.renewal;
+    const payment = (isRenewal ? c.renewal.payment : c.payment) || {};
+    const problems = refProblems(coworking, c, payment.reference, isRenewal ? 'pending renewal payment' : 'current payment');
+    const from = payment.periodFrom || (isRenewal ? c.renewal.startDate : c.startDate) || '';
+    const to = payment.periodTo || (isRenewal ? c.renewal.endDate : c.endDate) || '';
+    setVerifyModal({ rec: c, payment, isRenewal, problems, from, to });
+  };
+
+  // Pull back a verification done by mistake
+  const pullBack = async (c) => {
+    const renewalUndo = (c.cycle || 1) > 1 && (c.history || []).length > 0;
+    const msg = renewalUndo
+      ? `Pull back the verified payment for ${c.company || c.name} (${c.id})?\n\nCycle ${c.cycle} (${formatDate(c.startDate)} to ${formatDate(c.endDate)}) goes back to "payment submitted" and the previous cycle is restored. You can then verify or reject it again.${agreementForCycle(c) ? '\n\nNote: an agreement was already issued for this cycle - it is not deleted.' : ''}`
+      : `Pull back the verified payment for ${c.company || c.name} (${c.id})?\n\nThe payment goes back to "submitted" so you can verify or reject it again.`;
+    if (!confirm(msg)) return;
+    try {
+      const verifiedOn = c.payment && c.payment.verifiedOn;
+      const updated = pullBackVerification(c);
+      if (renewalUndo) {
+        // members that were flagged as leaving at that verification come back
+        const back = coworkingMembers.filter(m => m.bookingId === c.id && m.removed && m.removedReason === 'renewal' && m.removedOn === verifiedOn);
+        const flag = { removed: false, removedOn: '', removedReason: '' };
+        await Promise.all(back.map(m => updateCoworkingMember(m.firebaseId, flag)));
+        setCoworkingMembers(prev => prev.map(m => back.some(b => b.firebaseId === m.firebaseId) ? { ...m, ...flag } : m));
+        updated.renewal.removeIds = back.map(m => m.firebaseId);
+      }
+      await saveCowork(updated);
+      alert('Done - the verification has been pulled back. You can now verify or reject the payment.');
+    } catch (e) { console.error(e); alert('Could not pull back the verification!'); }
+  };
+
   const recordOfflinePayment = (c) => {
     const amount = parseFloat(prompt('Amount received (₹):'));
     if (!(amount > 0)) return;
     const reference = prompt('Receipt / reference number:');
     if (!reference) return;
+    const probs = refProblems(coworking, c, reference, null);
+    if (probs.length && !confirm(`Check this reference before saving:\n\n${probs.join('\n')}\n\nRecord it anyway?`)) return;
     verifyPayment(c.id, { amount, mode: 'Offline (recorded by admin)', reference: reference.trim() });
   };
 
@@ -855,6 +1000,115 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       sendEmail(c.email, 'Coworking Payment Could Not Be Verified - StartupTN',
         `Dear ${c.name},\n\nWe could not verify the payment submitted for Coworking ID ${c.id}.\n\nReason: ${reason}\n\nPlease submit the correct payment details here:\n${portalLink(c.id)}\n\nBest regards,\nStartupTN Team`);
     } catch (error) { console.error(error); alert('Error rejecting payment!'); }
+  };
+
+
+  const recheckCard = async (c) => {
+    const r = await checkSmartCard({ card: c.smartCard, name: c.company });
+    if (!r.ok) { alert(`Smart Card could not be checked now (${r.error}).`); return; }
+    const check = { status: r.status === 'verified' ? 'verified' : r.status, score: r.score || 0, checkedOn: new Date().toISOString() };
+    await saveCowork({ ...c, smartCardCheck: check });
+    alert(r.status === 'verified' ? `Smart Card ${c.smartCard} matches the company name (${r.score}%).` : r.status === 'mismatch' ? `Smart Card ${c.smartCard} is registered under a different name (${r.score}% match).` : `Smart Card ${c.smartCard} was not found in the records.`);
+  };
+
+  // ---------- Security deposit (sub-lease agreements) ----------
+  const verifyDeposit = async (c) => {
+    try {
+      const dep = { ...c.deposit, status: 'verified', verifiedOn: new Date().toISOString() };
+      await saveCowork({ ...c, deposit: dep });
+      sendEmail(c.email, 'Security Deposit Received - StartupTN',
+        `Dear ${c.name},\n\nWe have received and verified your security deposit of Rs. ${inr(dep.amount)} for Coworking ID ${c.id}.\n\nYour co-working space sub-lease agreement will be issued shortly.\n\nBest regards,\nStartupTN Team`);
+    } catch (e) { console.error(e); alert('Error verifying deposit!'); }
+  };
+  const rejectDeposit = async (c) => {
+    const reason = prompt('Reason for rejecting this deposit payment:');
+    if (!reason) return;
+    try {
+      await saveCowork({ ...c, deposit: null, msg: reason });
+      sendEmail(c.email, 'Security Deposit Could Not Be Verified - StartupTN',
+        `Dear ${c.name},\n\nWe could not verify the security deposit submitted for Coworking ID ${c.id}.\n\nReason: ${reason}\n\nPlease submit the correct payment details here:\n${portalLink(c.id)}\n\nBest regards,\nStartupTN Team`);
+    } catch (e) { console.error(e); alert('Error rejecting deposit!'); }
+  };
+  const recordOfflineDeposit = async (c) => {
+    const amount = parseFloat(prompt('Security deposit received (Rs.):', String(depositDue(c))));
+    if (!(amount > 0)) return;
+    const reference = prompt('Receipt / reference number:');
+    if (!reference) return;
+    const now = new Date().toISOString();
+    try {
+      await saveCowork({ ...c, deposit: { amount, status: 'verified', verifiedOn: now,
+        payment: { mode: 'Offline (recorded by admin)', reference: reference.trim(), submittedOn: now } } });
+    } catch (e) { console.error(e); alert('Error saving deposit!'); }
+  };
+
+  // ---------- Agreements ----------
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const openAgreement = (c) => {
+    if (districtOf(c) !== AGREEMENT.DISTRICT) { alert(`Agreement templates are available for ${AGREEMENT.DISTRICT} only.`); return; }
+    if (!mailEnabled) { alert('The Google Workspace mailer is not configured (VITE_MAIL_WEBAPP_URL / VITE_MAIL_SECRET), so agreements cannot be generated.'); return; }
+    const type = agreementTypeOf(c);
+    if (type === 'long' && depositStatus(c) !== 'verified') { alert('Verify the security deposit first. The sub-lease agreement is issued only after the deposit is verified.'); return; }
+    if (!seatsOf(c).length) { alert('Allocate seat numbers to this booking first (🪑 Allocate seats).'); return; }
+    const prev = agreementForCycle(c);
+    if (prev && !confirm(`Agreement ${prev.no} was already issued for this period (${formatDate(prev.issuedOn)}).\nIssue another copy?`)) return;
+    const paid = parseFloat(c.payment && c.payment.amount) || 0;
+    setAgrModal({
+      c, type, date: c.startDate || new Date().toISOString().split('T')[0], company: c.company || '', address: c.address || '',
+      repName: c.name || '', repDesig: c.designation || '', purpose: c.purpose || '',
+      charges: round2(paid / (1 + AGREEMENT.GST_PCT / 100)),
+      concession: smartCardOk(c), rate: ratePerSeat(c), sig: null, useSig: true,
+      emailOn: true, busy: false,
+      subject: `${type === 'long' ? 'Co-working Space Sub-Lease Agreement' : 'Short-Term Co-working Space Usage Agreement'} - ${c.company} (${c.id})`,
+      body: `Dear ${c.name},\n\nPlease find attached your ${type === 'long' ? 'Co-working Space Sub-Lease Agreement (with Schedules A and B)' : 'Short-Term Co-working Space Usage Agreement'}, Agreement No. {{AGREEMENT_NO}}, for the period ${formatDate(c.startDate)} to ${formatDate(c.endDate)} (seat no(s): ${seatsOf(c).join(', ')}).\n\nKindly print it, sign it with your company seal on the signature page, and return a signed copy to the StartupTN team.\n\nBest regards,\nStartupTN Team`
+    });
+    getSignatures(c.firebaseId).then(r => setAgrModal(prev => prev && prev.c.firebaseId === c.firebaseId ? { ...prev, sig: r.ok ? { signature: r.signature, seal: r.seal } : { error: r.error } } : prev));
+  };
+
+  const agrNumbers = (m) => {
+    const seats = parseInt(m.c.seats, 10) || 0;
+    if (m.type === 'short') {
+      const gst = round2(m.charges * AGREEMENT.GST_PCT / 100);
+      return { gst, total: round2(Number(m.charges) + gst) };
+    }
+    const rent = round2(m.rate * seats), gst = round2(rent * AGREEMENT.GST_PCT / 100);
+    return { rent, gst, total: round2(rent + gst) };
+  };
+
+  const confirmAgreement = async () => {
+    const m = agrModal; if (!m || m.busy) return;
+    const { c } = m; const n = agrNumbers(m);
+    if (!m.company.trim() || !m.address.trim() || !m.repName.trim() || !m.purpose.trim()) { alert('Company, address, signatory name and purpose are required.'); return; }
+    if (!(m.type === 'short' ? m.charges > 0 : m.rate > 0)) { alert('Enter the charges.'); return; }
+    const f = {
+      AGREEMENT_DATE: m.date, COMPANY: m.company.trim(), ADDRESS: m.address.trim(),
+      REPRESENTATIVE: m.repDesig.trim() ? `${m.repName.trim()}, ${m.repDesig.trim()}` : m.repName.trim(),
+      USER_NAME: m.repName.trim(), USER_DESIGNATION: m.repDesig.trim(),
+      SEAT_NOS: seatsOf(c).join(', '), SEAT_COUNT: String(c.seats), PURPOSE: m.purpose.trim(),
+      START_DATE: formatDate(c.startDate), END_DATE: formatDate(c.endDate), DURATION: termText(c.startDate, c.endDate), TERM_MONTHS: termText(c.startDate, c.endDate),
+    };
+    if (m.type === 'short') Object.assign(f, { CHARGES: inr(m.charges), GST: inr(n.gst), TOTAL: inr(n.total) });
+    else Object.assign(f, {
+      RENT_PER_SEAT: inr(m.rate), MONTHLY_RENT: inr(n.rent), MONTHLY_GST: inr(n.gst), MONTHLY_TOTAL: inr(n.total),
+      CONCESSION_NOTE: m.concession && hasSmartCard(c) ? `The rate shown is after the ${AGREEMENT.SMARTCARD_PCT}% StartupTN Smart Card concession on Rs. ${inr(AGREEMENT.RATE_PER_SEAT)} (Smart Card No. ${c.smartCard}).` : '',
+      DEPOSIT_AMOUNT: inr(c.deposit && c.deposit.amount),
+      DEPOSIT_BASE: inr(round2((c.deposit && c.deposit.amount) / (1 + AGREEMENT.GST_PCT / 100))),
+      DEPOSIT_GST: inr(round2((c.deposit && c.deposit.amount) - round2((c.deposit && c.deposit.amount) / (1 + AGREEMENT.GST_PCT / 100)))),
+      DEPOSIT_DATE: formatDate(((c.deposit && (c.deposit.verifiedOn || (c.deposit.payment && c.deposit.payment.submittedOn))) || '').slice(0, 10)),
+      DEPOSIT_REF: `${(c.deposit && c.deposit.payment && c.deposit.payment.mode) || ''} Ref ${(c.deposit && c.deposit.payment && c.deposit.payment.reference) || ''}`.trim(),
+    });
+    const haveSig = m.sig && m.sig.signature && m.sig.seal;
+    if (m.useSig && !haveSig && !confirm('The company has not uploaded both signature and seal yet.\nThe agreement will be generated with blank signature/seal spaces. Continue?')) return;
+    setAgrModal({ ...m, busy: true });
+    const r = await issueAgreement({ firebaseId: c.firebaseId, type: m.type, fields: f, useSignatures: m.useSig,
+      email: m.emailOn ? { to: c.email, subject: m.subject, body: m.body } : null });
+    if (!r.ok) { setAgrModal({ ...m, busy: false }); alert(`Agreement could not be generated: ${r.error}`); return; }
+    try {
+      const entry = { no: r.agreementNo, type: m.type, cycle: c.cycle || 1, startDate: c.startDate, endDate: c.endDate,
+        issuedOn: m.date, issuedBy: r.issuedBy || '', pdfUrl: r.pdfUrl, fileId: r.fileId, emailed: !!r.emailed };
+      await saveCowork({ ...c, agreements: [...agreementsOf(c), entry] });
+    } catch (e) { console.error(e); alert(`Agreement ${r.agreementNo} was created in Drive (${r.pdfUrl}) but could not be linked to the booking. Please note the link.`); }
+    setAgrModal(null);
+    alert(`Agreement ${r.agreementNo} created and saved in Drive.` + (m.emailOn ? (r.emailed ? `\nEmailed to ${c.email}.` : `\nEmail could not be sent (${r.emailError || 'unknown'}). Open the PDF from the booking card and send it manually.`) : ''));
   };
 
   // Admin 'Mark Exited': ask for the exit date, then record it
@@ -879,6 +1133,60 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     catch (error) { console.error(error); }
   };
 
+  // ---- Seat map (admin Coworking tab) ----
+  const renderSeatMap = () => {
+    const district = seatMapDistrict;
+    const pool = seatPoolOf(district);
+    const occ = seatOccupancy(coworking, district);
+    const vacant = pool.filter(x => !occ[x]);
+    const plan = planInitialSeats(coworking);
+    const seedReady = plan.filter(p => !p.problem && !p.already).length;
+    const unnumbered = coworking.filter(c => holdsSeats(c) && districtOf(c) === district && seatsOf(c).length === 0);
+    return (
+      <div style={{ border: '1px solid #bfdbfe', borderRadius: '10px', marginBottom: '1.5rem', overflow: 'hidden' }}>
+        <div onClick={() => setSeatMapOpen(!seatMapOpen)} style={{ background: '#EFF6FF', borderLeft: '6px solid #2B4C7E', padding: '0.85rem 1.25rem', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <strong style={{ color: '#2B4C7E' }}>🪑 Seat map — {district}</strong>
+          <span style={{ color: '#2B4C7E', fontSize: '0.9rem' }}>
+            {pool.length ? `${vacant.length} vacant of ${pool.length}` : 'No seat list yet'}
+            {unnumbered.length > 0 && <span style={{ marginLeft: '0.75rem', color: '#b45309' }}>· {unnumbered.length} booking(s) without seat numbers</span>}
+            <span style={{ marginLeft: '0.75rem', fontWeight: '700' }}>{seatMapOpen ? '▲' : '▼'}</span>
+          </span>
+        </div>
+        {seatMapOpen && (
+          <div style={{ padding: '1rem 1.25rem' }}>
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1rem' }}>
+              <select value={district} onChange={(e) => setSeatMapDistrict(e.target.value)} style={{ ...inp, maxWidth: '220px' }}>
+                {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+              </select>
+              {district === 'Chennai' && seedReady > 0 && (
+                <button onClick={() => setInitSeatModal(true)} style={{ ...btn, padding: '0.5rem 1rem', background: '#0f766e' }}>Apply seat numbers to existing companies ({seedReady})</button>
+              )}
+            </div>
+            {pool.length === 0 ? (
+              <p style={{ color: '#6b7280', margin: 0 }}>No seat list is set up for {district} yet. Requests can still be approved; seat numbers can be typed in at approval. Share the seat list for {district} and it can be added here.</p>
+            ) : (
+              <>
+                <SeatPlan district={district} pool={pool}
+                  getState={(seat) => { const c = occ[seat]; return c ? { kind: 'mine', sub: c.company, title: `${seat} · ${c.company} (${c.id})` } : { kind: 'vacant', title: `${seat} · vacant` }; }} />
+                <p style={{ margin: '0.5rem 0 0', fontSize: '0.75rem', color: '#6b7280' }}>
+                  <span style={{ color: '#166534' }}>■</span> Vacant &nbsp; <span style={{ color: '#1e3a8a' }}>■</span> Occupied (company name under the number)
+                </p>
+                <p style={{ margin: '0.75rem 0 0', fontSize: '0.8rem', color: '#6b7280' }}>
+                  <strong style={{ color: '#166534' }}>Vacant:</strong> {vacant.length ? vacant.join(', ') : 'none'}
+                </p>
+              </>
+            )}
+            {unnumbered.length > 0 && (
+              <p style={{ margin: '0.5rem 0 0', fontSize: '0.8rem', color: '#b45309' }}>
+                Without seat numbers: {unnumbered.map(c => `${c.company} (${c.seats} seat${parseInt(c.seats, 10) === 1 ? '' : 's'})`).join(', ')}. Use "Allocate seats" on their card.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderCoworkCard = (c) => (
       <div key={c.id} style={{ background: '#f3f4f6', padding: '1.5rem', borderRadius: '8px', marginBottom: '1rem', border: `2px solid ${statusMeta(c).color}` }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem' }}>
@@ -888,6 +1196,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><Briefcase size={16} style={{ verticalAlign: 'middle' }} /> {c.company}</p>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><Mail size={16} style={{ verticalAlign: 'middle' }} /> {c.email} | <Phone size={16} style={{ verticalAlign: 'middle' }} /> {c.fullPhone || c.phone}</p>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Seats:</strong> {c.seats} | <strong>Cycle:</strong> {c.cycle || 1} | <strong>Members:</strong> {activeMembersCount(c.id)}</p>
+            <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>District:</strong> {districtOf(c)}{holdsSeats(c) && <> | <strong>Seat nos:</strong> {seatsOf(c).length ? seatsOf(c).join(', ') : <span style={{ color: '#b45309' }}>not allocated yet</span>}</>}</p>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Period:</strong> {formatDate(c.startDate)} → {formatDate(c.endDate)}{isActiveRec(c) && daysUntil(c.endDate) !== null && daysUntil(c.endDate) <= 7 ? <span style={{ color: daysUntil(c.endDate) < 0 ? '#dc2626' : '#b7791f', fontWeight: '600' }}> ({daysUntil(c.endDate) < 0 ? 'ended' : daysUntil(c.endDate) + 'd left'})</span> : null}</p>
             {c.payment && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Payment:</strong> ₹{c.payment.amount} via {c.payment.mode} — Ref {c.payment.reference} {c.paymentStatus === 'paid' || c.payment.verifiedOn ? '✔ verified' : '(to verify)'}</p>}
             {c.renewal && (
@@ -896,10 +1205,20 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 {c.renewal.payment && ` — ₹${c.renewal.payment.amount}, Ref ${c.renewal.payment.reference}`}
               </p>
             )}
+            {needsDeposit(c) && (() => {
+              const ds = depositStatus(c), held = c.deposit && c.deposit.amount, due = depositDue(c);
+              return <p style={{ color: '#1f2937', margin: '0.5rem 0', padding: '0.5rem', background: ds === 'verified' ? '#ECFDF5' : '#FFFBEB', borderRadius: '4px' }}>
+                <strong>🔒 Security deposit:</strong> {ds === 'verified' ? `₹${inr(held)} received ✔ (${formatDate((c.deposit.verifiedOn || '').slice(0, 10))})` : ds === 'submitted' ? `₹${inr(held)} submitted — Ref ${c.deposit.payment && c.deposit.payment.reference} (to verify)` : `not received (due ₹${inr(due)})`}
+                {ds === 'verified' && held < due && <span style={{ color: '#b45309' }}> — two months' rent is now ₹{inr(due)}</span>}
+              </p>;
+            })()}
+            {agreementsOf(c).map(a => (
+              <p key={a.no} style={{ color: '#2B4C7E', margin: '0.25rem 0', fontSize: '0.9rem' }}>📄 <strong>{a.no}</strong> ({a.type === 'long' ? 'Sub-lease' : 'Short-term'} · cycle {a.cycle}, issued {formatDate(a.issuedOn)}{a.emailed ? ', emailed' : ''}) — <a href={a.pdfUrl} target="_blank" rel="noreferrer">Open PDF</a></p>
+            ))}
             {c.status === 'exited' && (c.exitDate || c.exitedOn) && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Exit date:</strong> {c.exitDate ? formatDate(c.exitDate) : c.exitedOn}{c.exitNote ? ` — ${c.exitNote}` : ''}</p>}
             {c.reminderSentFor === c.endDate && c.reminderSentOn && <p style={{ color: '#6b7280', margin: '0.25rem 0', fontSize: '0.85rem' }}>📧 Renewal reminder sent {c.reminderSentOn}</p>}
             <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><strong>GSTIN:</strong> {c.gstin || <span style={{ color: '#9ca3af' }}>Not provided</span>}</p>
-            {c.smartCard && <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><strong>Smart Card No:</strong> {c.smartCard}</p>}
+            {c.smartCard && <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><strong>Smart Card No:</strong> {c.smartCard} {smartCardOk(c) ? <span style={{ color: '#047857' }}>✔ matches company name</span> : <span style={{ color: '#b45309' }}>⚠ not verified <button onClick={() => recheckCard(c)} style={{ marginLeft: '0.4rem', padding: '0.15rem 0.6rem', border: '1px solid #F5A623', background: '#FFFBEB', color: '#b45309', borderRadius: '6px', cursor: 'pointer', fontSize: '0.8rem' }}>Check now</button></span>}</p>}
             {c.address && <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><strong>Address:</strong> {c.address}</p>}
             <p style={{ color: '#1f2937', margin: '0.5rem 0' }}><strong>Purpose:</strong> {c.purpose}</p>
             {c.msg && <p style={{ color: '#2B4C7E', fontWeight: '600', marginTop: '0.5rem', padding: '0.5rem', background: '#ffffff', borderRadius: '4px' }}><strong>Admin:</strong> {c.msg}</p>}
@@ -918,14 +1237,14 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             const awaiting = (c.status === 'pending' && !approving && !isPaidRec(c)) || (c.renewal && payState === 'unpaid');
             return <>
               {needsVerify && <>
-                <button onClick={() => verifyPayment(c.id)} style={okBtn}><CheckCircle size={18} style={{ verticalAlign: 'middle' }} /> Verify {c.renewal ? 'Renewal ' : ''}Payment</button>
+                <button onClick={() => askVerify(c)} style={okBtn}><CheckCircle size={18} style={{ verticalAlign: 'middle' }} /> Verify {c.renewal ? 'Renewal ' : ''}Payment</button>
                 <button onClick={() => rejectPayment(c)} style={badBtn}><XCircle size={18} style={{ verticalAlign: 'middle' }} /> Reject Payment</button>
               </>}
               {!needsVerify && awaiting && (
                 <button onClick={() => recordOfflinePayment(c)} style={{ ...okBtn, color: '#2B4C7E', borderColor: '#2B4C7E', background: 'rgba(43,76,126,0.08)' }}>Record {c.renewal ? 'renewal ' : ''}payment (offline)</button>
               )}
               {approving && (
-                <button onClick={() => { const m = prompt('Approval message (optional):'); if (m !== null) approveCowork(c, m); }} style={okBtn}><CheckCircle size={18} style={{ verticalAlign: 'middle' }} /> Approve Request</button>
+                <button onClick={() => openSeatModal(c, 'approve')} style={okBtn}><CheckCircle size={18} style={{ verticalAlign: 'middle' }} /> Approve Request</button>
               )}
               {c.status === 'pending' && !needsVerify && (
                 <button onClick={() => { const m = prompt('Rejection reason:'); if (m) updateCowork(c.id, 'rejected', m); }} style={badBtn}><XCircle size={18} style={{ verticalAlign: 'middle' }} /> Reject Request</button>
@@ -933,11 +1252,25 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               {isActiveRec(c) && daysUntil(c.endDate) !== null && daysUntil(c.endDate) <= 7 && !c.renewal && (
                 <button onClick={() => sendRenewalReminder(c)} style={{ ...okBtn, color: '#b7791f', borderColor: '#F5A623', background: 'rgba(245,166,35,0.1)' }}>📧 {c.reminderSentFor === c.endDate ? 'Resend' : 'Send'} renewal reminder</button>
               )}
+              {holdsSeats(c) && (
+                <button onClick={() => openSeatModal(c, 'edit')} style={{ ...okBtn, color: '#2B4C7E', borderColor: '#93c5fd', background: 'rgba(147,197,253,0.2)' }}>🪑 {seatsOf(c).length ? 'Change seats' : 'Allocate seats'}</button>
+              )}
+              {needsDeposit(c) && depositStatus(c) === 'submitted' && <>
+                <button onClick={() => verifyDeposit(c)} style={okBtn}><CheckCircle size={18} style={{ verticalAlign: 'middle' }} /> Verify Deposit</button>
+                <button onClick={() => rejectDeposit(c)} style={badBtn}><XCircle size={18} style={{ verticalAlign: 'middle' }} /> Reject Deposit</button>
+              </>}
+              {needsDeposit(c) && depositStatus(c) === 'none' && (
+                <button onClick={() => recordOfflineDeposit(c)} style={{ ...okBtn, color: '#b7791f', borderColor: '#F5A623', background: 'rgba(245,166,35,0.1)' }}>🔒 Record deposit received</button>
+              )}
+              {isActive(c) && (
+                <button onClick={() => openAgreement(c)} style={{ ...okBtn, color: '#2B4C7E', borderColor: '#93c5fd', background: 'rgba(147,197,253,0.2)' }}>📄 {agreementForCycle(c) ? 'Re-issue agreement' : 'Issue agreement'}</button>
+              )}
               {c.status === 'approved' && (
                 <button onClick={() => adminExit(c)} style={{ ...badBtn, color: '#6b7280', borderColor: '#6b7280', background: 'rgba(107,114,128,0.1)' }}>Mark Exited</button>
               )}
             </>;
           })()}
+          {canPullBack(c) && <button onClick={() => pullBack(c)} title="Undo the last payment verification" style={{ padding: '0.75rem 1rem', background: 'rgba(245,166,35,0.12)', color: '#92600a', border: '1px solid #F5A623', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>↩ Pull back verification</button>}
           <button onClick={() => { setEditC(c); setTab('edit-c'); }} style={{ padding: '0.75rem 1rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '6px', cursor: 'pointer' }}><Edit2 size={18} /></button>
           <button onClick={async () => { 
   if (confirm('Delete this request?')) {
@@ -1043,6 +1376,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       cleaned.renewalPending = `${cleaned.renewal.startDate} to ${cleaned.renewal.endDate}, seats ${cleaned.renewal.newSeats}, payment ${cleaned.renewal.paymentStatus}`;
     }
     delete cleaned.renewal;
+    if (Array.isArray(cleaned.seatNos)) cleaned.seatNos = cleaned.seatNos.join(', ');
 
     // Format accompanying visitors properly
     if (cleaned.accompanying && Array.isArray(cleaned.accompanying)) {
@@ -1496,16 +1830,23 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     <button onClick={() => setTab('home')} style={{ ...btn, marginBottom: '1rem' }}>← Back</button>
     <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginBottom: '1.5rem' }}>Hall Booking Request</h2>
     
-    {halls.length > 0 && (
+    <div style={{ background: '#EFF6FF', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '1rem', marginBottom: '1.5rem' }}>
+      <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Hub / Location *</label>
+      <select value={bForm.district} onChange={(e) => setBForm({ ...bForm, district: e.target.value, hallId: '', hallName: '' })} style={inp}>
+        <option value="">Select the hub where you want to book</option>
+        {hallHubs.map(d => <option key={d} value={d}>{d}</option>)}
+      </select>
+    </div>
+    {bForm.district && halls.length > 0 && (
       <div style={{ marginBottom: '2rem' }}>
-        <h3 style={{ color: '#2B4C7E', fontWeight: '600', marginBottom: '1rem' }}>Available Halls</h3>
+        <h3 style={{ color: '#2B4C7E', fontWeight: '600', marginBottom: '1rem' }}>Available Halls — {bForm.district}</h3>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
-          {halls.filter(h => h.avail === 'available').map(h => {
+          {hubHalls.map(h => {
             const bookingCount = isHallAvailable(h.id, bForm.date);
             return (
               <div key={h.id} style={{ background: '#f3f4f6', padding: '1rem', borderRadius: '8px', border: '2px solid #2B4C7E' }}>
                 <h4 style={{ color: '#2B4C7E' }}>{h.name}</h4>
-                <p style={{ color: '#6b7280', fontSize: '0.9rem' }}>Capacity: {h.capacity}</p>
+                <p style={{ color: '#6b7280', fontSize: '0.9rem' }}>{h.kind ? `${h.kind} · ` : ''}{h.capacity ? `Capacity: ${h.capacity}` : 'Capacity: to be confirmed'}</p>
                 {bookingCount > 0 && (
                   <p style={{ color: '#F5A623', fontSize: '0.85rem', fontWeight: '600' }}>
                     {bookingCount} approved booking(s) for selected date
@@ -1522,9 +1863,9 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
         <div>
           <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Select Hall *</label>
-          <select value={bForm.hallId} onChange={(e) => { const h = halls.find(x => x.id === e.target.value); setBForm({ ...bForm, hallId: e.target.value, hallName: h?.name || '' }); }} required style={inp}>
-            <option value="">Choose hall</option>
-            {halls.filter(h => h.avail === 'available').map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
+          <select value={bForm.hallId} onChange={(e) => { const h = halls.find(x => x.id === e.target.value); setBForm({ ...bForm, hallId: e.target.value, hallName: hallLabel(h) }); }} required disabled={!bForm.district} style={inp}>
+            <option value="">{bForm.district ? 'Choose hall' : 'Select the hub first'}</option>
+            {hubHalls.map(h => <option key={h.id} value={h.id}>{h.name}{h.capacity ? ` (${h.capacity})` : ''}</option>)}
           </select>
         </div>
         <div>
@@ -1629,6 +1970,14 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     <button onClick={() => setTab('home')} style={{ ...btn, marginBottom: '1rem' }}>← Back</button>
     <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginBottom: '1.5rem' }}>Coworking Space Request</h2>
     <form onSubmit={submitC} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
+      <div style={{ gridColumn: '1 / -1', background: '#EFF6FF', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '1rem' }}>
+        <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>District / Location *</label>
+        <select value={cForm.district} onChange={(e) => setCForm({ ...cForm, district: e.target.value })} required style={inp}>
+          <option value="">Select the district where you want the coworking space</option>
+          {coworkDistricts().map(d => <option key={d} value={d}>{d}</option>)}
+        </select>
+        {cForm.district && <p style={{ margin: '0.5rem 0 0', fontSize: '0.85rem', color: '#2B4C7E' }}>Seats are allotted by StartupTN when your request is approved.</p>}
+      </div>
       <div>
         <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Name *</label>
         <input type="text" value={cForm.name} onChange={(e) => setCForm({ ...cForm, name: e.target.value })} required style={inp} />
@@ -1973,18 +2322,29 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   <div style={card}>
     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
       <h2 style={{ color: '#2B4C7E', fontWeight: '700', margin: 0 }}>Hall Inventory</h2>
-      <button onClick={() => exportToExcel(halls, 'StartupTN_Halls')} style={btn}><Download size={18} /> Export Excel</button>
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        {(() => { const missing = REGIONAL_HALLS.filter(r => !halls.some(h => hallDistrict(h) === r.district && h.name === r.name)); return missing.length > 0 && (
+          <button onClick={() => addRegionalHalls(missing)} style={{ ...btn, background: '#0f766e' }}>Add regional hub halls ({missing.length})</button>); })()}
+        <button onClick={() => exportToExcel(halls, 'StartupTN_Halls')} style={btn}><Download size={18} /> Export Excel</button>
+      </div>
     </div>
     <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>{editH ? 'Edit' : 'Add'} Hall</h3>
     <form onSubmit={submitH} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
       <input type="text" placeholder="Hall Name *" value={hForm.name} onChange={(e) => setHForm({ ...hForm, name: e.target.value })} required style={inp} />
-      <input type="number" placeholder="Capacity *" value={hForm.capacity} onChange={(e) => setHForm({ ...hForm, capacity: e.target.value })} required style={inp} />
+      <select value={hForm.district} onChange={(e) => setHForm({ ...hForm, district: e.target.value })} required style={inp}>
+        {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+      </select>
+      <select value={hForm.kind} onChange={(e) => setHForm({ ...hForm, kind: e.target.value })} style={inp}>
+        <option value="">Type (optional)</option>
+        {HALL_KINDS.map(k => <option key={k} value={k}>{k}</option>)}
+      </select>
+      <input type="number" placeholder="Capacity (seats / pax)" value={hForm.capacity} onChange={(e) => setHForm({ ...hForm, capacity: e.target.value })} style={inp} />
       <select value={hForm.avail} onChange={(e) => setHForm({ ...hForm, avail: e.target.value })} required style={inp}>
         <option value="available">Available</option>
         <option value="unavailable">Unavailable</option>
       </select>
       <button type="submit" style={{ ...btn, gridColumn: '1 / -1' }}>{editH ? 'Update' : 'Add'} Hall</button>
-      {editH && <button type="button" onClick={() => { setEditH(null); setHForm({ name: '', capacity: '', avail: 'available' }); }} style={{ ...btn, gridColumn: '1 / -1', background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>}
+      {editH && <button type="button" onClick={() => { setEditH(null); setHForm({ name: '', capacity: '', avail: 'available', district: 'Chennai', kind: '' }); }} style={{ ...btn, gridColumn: '1 / -1', background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>}
     </form>
     <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>All Halls ({halls.length})</h3>
     {halls.length > 0 ? (
@@ -1992,22 +2352,24 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
             <tr style={{ borderBottom: '2px solid #2B4C7E' }}>
-              {['ID', 'Name', 'Capacity', 'Status', 'Actions'].map(h => <th key={h} style={{ padding: '0.75rem', textAlign: 'left', color: '#2B4C7E', fontWeight: '600' }}>{h}</th>)}
+              {['ID', 'Hub', 'Name', 'Type', 'Capacity', 'Status', 'Actions'].map(h => <th key={h} style={{ padding: '0.75rem', textAlign: 'left', color: '#2B4C7E', fontWeight: '600' }}>{h}</th>)}
             </tr>
           </thead>
           <tbody>
             {halls.map((h, i) => (
               <tr key={h.id} style={{ borderBottom: '1px solid #e5e7eb', background: i % 2 === 0 ? '#f9fafb' : 'transparent' }}>
                 <td style={{ padding: '0.75rem', color: '#6b7280', fontSize: '0.85rem' }}>{h.id}</td>
+                <td style={{ padding: '0.75rem', color: '#1f2937' }}>{hallDistrict(h)}</td>
                 <td style={{ padding: '0.75rem', color: '#1f2937' }}>{h.name}</td>
-                <td style={{ padding: '0.75rem', color: '#6b7280' }}>{h.capacity}</td>
+                <td style={{ padding: '0.75rem', color: '#6b7280', fontSize: '0.85rem' }}>{h.kind || '—'}</td>
+                <td style={{ padding: '0.75rem', color: '#6b7280' }}>{h.capacity || '—'}</td>
                 <td style={{ padding: '0.75rem' }}>
                   <span style={{ padding: '0.25rem 0.75rem', borderRadius: '12px', fontSize: '0.85rem', background: h.avail === 'available' ? 'rgba(45, 74, 124, 0.1)' : 'rgba(220, 38, 38, 0.1)', color: h.avail === 'available' ? '#2B4C7E' : '#dc2626' }}>
                     {h.avail}
                   </span>
                 </td>
                 <td style={{ padding: '0.75rem' }}>
-                  <button onClick={() => { setEditH(h); setHForm({ name: h.name, capacity: h.capacity, avail: h.avail }); }} style={{ padding: '0.5rem', marginRight: '0.5rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Edit2 size={16} /></button>
+                  <button onClick={() => { setEditH(h); setHForm({ name: h.name, capacity: h.capacity, avail: h.avail, district: hallDistrict(h), kind: h.kind || '' }); }} style={{ padding: '0.5rem', marginRight: '0.5rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Edit2 size={16} /></button>
                   <button onClick={async () => { 
   if (confirm('Delete?')) {
     try {
@@ -2139,6 +2501,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         style={{ ...inp, paddingLeft: '2.5rem', minWidth: '300px' }}
       />
     </div>
+    <select value={districtFilter} onChange={(e) => setDistrictFilter(e.target.value)} style={inp}>
+      <option value="">All districts</option>
+      {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+    </select>
     <select value={coworkingStatusFilter} onChange={(e) => setCoworkingStatusFilter(e.target.value)} style={inp}>
       <option value="all">All Status</option>
       <option value="pending">Awaiting approval / payment</option>
@@ -2149,6 +2515,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     <button onClick={() => exportToExcel(getFilteredCoworking(), 'StartupTN_Coworking')} style={btn}><Download size={18} /> Export Excel</button>
   </div>
 </div>
+    {renderSeatMap()}
     {dueReminders.length > 0 && (
       <div style={{ background: '#FFFBEB', border: '2px solid #F5A623', borderRadius: '10px', padding: '1rem 1.5rem', marginBottom: '1.5rem' }}>
         <h3 style={{ color: '#b7791f', margin: '0 0 0.75rem', fontWeight: '700' }}>⏰ Renewal reminders due ({dueReminders.length})</h3>
@@ -2285,6 +2652,69 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <input type="text" value={editB.smartCard || ''} onChange={e => setEditB({...editB, smartCard: e.target.value})} style={inp} /></div>
       <div style={{ gridColumn: '1 / -1' }}><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Special Requirements</label>
         <textarea value={editB.req || ''} onChange={e => setEditB({...editB, req: e.target.value})} style={{ ...inp, minHeight: '80px' }} /></div>
+      <details style={{ gridColumn: '1 / -1', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.75rem 1rem', background: '#fafafa' }}>
+        <summary style={{ cursor: 'pointer', color: '#2B4C7E', fontWeight: '600' }}>Payment, cycle & renewal history (advanced - use to correct mistakes)</summary>
+        {(() => {
+          const lab = { display: 'block', marginBottom: '0.25rem', color: '#6b7280', fontSize: '0.85rem' };
+          const sm = { ...inp, padding: '0.5rem' };
+          const pay = editC.payment || {};
+          const setPay = (k, v) => setEditC({ ...editC, payment: { ...pay, [k]: v } });
+          const r = editC.renewal;
+          const setRen = (k, v) => setEditC({ ...editC, renewal: { ...r, [k]: v } });
+          const setRenPay = (k, v) => setEditC({ ...editC, renewal: { ...r, payment: { ...(r.payment || {}), [k]: v } } });
+          const hist = editC.history || [];
+          const setHist = (i, k, v) => setEditC({ ...editC, history: hist.map((h, j) => j === i ? { ...h, [k]: v } : h) });
+          const setHistPay = (i, k, v) => setEditC({ ...editC, history: hist.map((h, j) => j === i ? { ...h, payment: { ...(h.payment || {}), [k]: v } } : h) });
+          const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem', marginTop: '0.5rem' };
+          const hd = { margin: '1rem 0 0', color: '#2B4C7E', fontSize: '0.95rem' };
+          return <div>
+            <p style={{ margin: '0.75rem 0 0', color: '#6b7280', fontSize: '0.85rem' }}>Changes here are saved with "Save Changes". No email is sent.</p>
+            <h4 style={hd}>Current cycle</h4>
+            <div style={grid}>
+              <div><label style={lab}>Cycle no.</label><input type="number" min="1" value={editC.cycle || 1} onChange={e => setEditC({ ...editC, cycle: e.target.value })} style={sm} /></div>
+              <div><label style={lab}>Payment status</label>
+                <select value={editC.paymentStatus || ''} onChange={e => setEditC({ ...editC, paymentStatus: e.target.value })} style={sm}>
+                  <option value="">(not set)</option><option value="unpaid">Unpaid</option><option value="submitted">Submitted - awaiting verification</option><option value="paid">Paid / verified</option>
+                </select></div>
+              <div><label style={lab}>Amount (₹)</label><input type="number" value={pay.amount ?? ''} onChange={e => setPay('amount', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Mode</label><input type="text" value={pay.mode || ''} onChange={e => setPay('mode', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Reference no.</label><input type="text" value={pay.reference || ''} onChange={e => setPay('reference', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Verified on</label><input type="text" value={pay.verifiedOn || ''} onChange={e => setPay('verifiedOn', e.target.value)} style={sm} /></div>
+            </div>
+            {r && <>
+              <h4 style={hd}>Pending renewal</h4>
+              <div style={grid}>
+                <div><label style={lab}>New start</label><input type="date" max="2100-12-31" value={r.startDate || ''} onChange={e => setRen('startDate', e.target.value)} style={sm} /></div>
+                <div><label style={lab}>New end</label><input type="date" max="2100-12-31" value={r.endDate || ''} onChange={e => setRen('endDate', e.target.value)} style={sm} /></div>
+                <div><label style={lab}>Seats</label><input type="number" value={r.newSeats ?? ''} onChange={e => setRen('newSeats', e.target.value)} style={sm} /></div>
+                <div><label style={lab}>Renewal payment status</label>
+                  <select value={r.paymentStatus || 'unpaid'} onChange={e => setRen('paymentStatus', e.target.value)} style={sm}>
+                    <option value="unpaid">Unpaid</option><option value="submitted">Submitted</option>
+                  </select></div>
+                <div><label style={lab}>Amount (₹)</label><input type="number" value={r.payment?.amount ?? ''} onChange={e => setRenPay('amount', e.target.value)} style={sm} /></div>
+                <div><label style={lab}>Reference no.</label><input type="text" value={r.payment?.reference || ''} onChange={e => setRenPay('reference', e.target.value)} style={sm} /></div>
+              </div>
+              <button onClick={() => { if (confirm('Remove the pending renewal request from this record?')) setEditC({ ...editC, renewal: null }); }} style={{ marginTop: '0.75rem', padding: '0.5rem 0.9rem', background: 'rgba(220,38,38,0.08)', color: '#dc2626', border: '1px solid #dc2626', borderRadius: '6px', cursor: 'pointer' }}>Remove pending renewal</button>
+            </>}
+            {hist.length > 0 && <>
+              <h4 style={hd}>Earlier cycles</h4>
+              {hist.map((h, i) => (
+                <div key={i} style={{ borderTop: '1px dashed #d1d5db', marginTop: '0.5rem', paddingTop: '0.5rem' }}>
+                  <div style={grid}>
+                    <div><label style={lab}>Cycle</label><input type="number" value={h.cycle ?? ''} onChange={e => setHist(i, 'cycle', e.target.value)} style={sm} /></div>
+                    <div><label style={lab}>Start</label><input type="date" max="2100-12-31" value={h.startDate || ''} onChange={e => setHist(i, 'startDate', e.target.value)} style={sm} /></div>
+                    <div><label style={lab}>End</label><input type="date" max="2100-12-31" value={h.endDate || ''} onChange={e => setHist(i, 'endDate', e.target.value)} style={sm} /></div>
+                    <div><label style={lab}>Seats</label><input type="number" value={h.seats ?? ''} onChange={e => setHist(i, 'seats', e.target.value)} style={sm} /></div>
+                    <div><label style={lab}>Amount (₹)</label><input type="number" value={h.payment?.amount ?? ''} onChange={e => setHistPay(i, 'amount', e.target.value)} style={sm} /></div>
+                    <div><label style={lab}>Reference no.</label><input type="text" value={h.payment?.reference || ''} onChange={e => setHistPay(i, 'reference', e.target.value)} style={sm} /></div>
+                  </div>
+                  <button onClick={() => { if (confirm('Delete this earlier cycle entry?')) setEditC({ ...editC, history: hist.filter((_, j) => j !== i) }); }} style={{ marginTop: '0.5rem', padding: '0.35rem 0.8rem', background: 'transparent', color: '#6b7280', border: '1px solid #d1d5db', borderRadius: '6px', cursor: 'pointer', fontSize: '0.85rem' }}>Delete this entry</button>
+                </div>
+              ))}
+            </>}
+          </div>;
+        })()}
+      </details>
     </div>
     <div style={{ display: 'flex', gap: '1rem' }}>
       <button onClick={async () => { const bad = (d) => d && !/^(20\d\d|2100)-\d\d-\d\d$/.test(d); if (bad(editB.date)) { alert('Please enter the date with a 4-digit year, e.g. 2026.'); return; } try { await updateBookingFirebase(editB.firebaseId, editB); setBookings(bookings.map(x => x.firebaseId === editB.firebaseId ? editB : x)); setEditB(null); setTab('admin-b'); alert('Booking updated!'); } catch(e) { alert('Error updating booking!'); } }} style={{ ...btn, flex: 1 }}>Save Changes</button>
@@ -2307,6 +2737,13 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <input type="tel" value={editC.fullPhone || editC.phone} onChange={e => setEditC({...editC, fullPhone: e.target.value})} style={inp} /></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Seats</label>
         <input type="number" value={editC.seats} onChange={e => setEditC({...editC, seats: e.target.value})} style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>District</label>
+        <select value={districtOf(editC)} onChange={e => setEditC({...editC, district: e.target.value, seatNos: e.target.value === districtOf(editC) ? seatsOf(editC) : []})} style={inp}>
+          {DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+        </select></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Seat numbers</label>
+        <div style={{ ...inp, background: '#f9fafb', color: '#6b7280' }}>{seatsOf(editC).join(', ') || 'Not allocated'}</div>
+        <p style={{ margin: '0.25rem 0 0', fontSize: '0.75rem', color: '#6b7280' }}>Use "Allocate / Change seats" on the request card to change seats. Changing the district clears the seats.</p></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Start Date</label>
         <input type="date" max="2100-12-31" value={editC.startDate} onChange={e => setEditC({...editC, startDate: e.target.value})} style={inp} /></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>End Date</label>
@@ -2328,7 +2765,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <textarea value={editC.purpose} onChange={e => setEditC({...editC, purpose: e.target.value})} style={{ ...inp, minHeight: '80px' }} /></div>
     </div>
     <div style={{ display: 'flex', gap: '1rem' }}>
-      <button onClick={async () => { const bad = (d) => d && !/^(20\d\d|2100)-\d\d-\d\d$/.test(d); if (bad(editC.startDate) || bad(editC.endDate)) { alert('Please enter the dates with a 4-digit year, e.g. 2026.'); return; } if (editC.endDate && editC.startDate && editC.endDate < editC.startDate) { alert('End date cannot be before the start date.'); return; } try { await updateCoworkingFirebase(editC.firebaseId, editC); setCoworking(coworking.map(x => x.firebaseId === editC.firebaseId ? editC : x)); setEditC(null); setTab('admin-c'); alert('Coworking request updated!'); } catch(e) { alert('Error updating!'); } }} style={{ ...btn, flex: 1 }}>Save Changes</button>
+      <button onClick={async () => { const bad = (d) => d && !/^(20\d\d|2100)-\d\d-\d\d$/.test(d); if (bad(editC.startDate) || bad(editC.endDate)) { alert('Please enter the dates with a 4-digit year, e.g. 2026.'); return; } if (editC.endDate && editC.startDate && editC.endDate < editC.startDate) { alert('End date cannot be before the start date.'); return; } try { const num = (v) => (v === '' || v === undefined || v === null || isNaN(parseFloat(v))) ? null : parseFloat(v); const cleanPay = (p) => { if (!p) return null; const o = { ...p, amount: num(p.amount) }; Object.keys(o).forEach(k => { if (o[k] === undefined || o[k] === '') delete o[k]; }); return Object.keys(o).length && (o.amount !== null || o.reference) ? o : null; }; editC.cycle = Math.max(1, parseInt(editC.cycle, 10) || 1); if (editC.payment !== undefined) editC.payment = cleanPay(editC.payment); if (editC.renewal) { if (bad(editC.renewal.startDate) || bad(editC.renewal.endDate)) { alert('Please check the renewal dates (4-digit year).'); return; } editC.renewal = { ...editC.renewal, payment: cleanPay(editC.renewal.payment) }; } editC.history = (editC.history || []).map(h => ({ ...h, cycle: parseInt(h.cycle, 10) || 0, payment: cleanPay(h.payment) })); if (!editC.paymentStatus) delete editC.paymentStatus; const orig = coworking.find(x => x.firebaseId === editC.firebaseId); if (orig && String(orig.smartCard || '').trim() !== String(editC.smartCard || '').trim()) editC.smartCardCheck = null; await updateCoworkingFirebase(editC.firebaseId, editC); setCoworking(coworking.map(x => x.firebaseId === editC.firebaseId ? editC : x)); setEditC(null); setTab('admin-c'); alert('Coworking request updated!'); } catch(e) { alert('Error updating!'); } }} style={{ ...btn, flex: 1 }}>Save Changes</button>
       <button onClick={() => { setEditC(null); setTab('admin-c'); }} style={{ ...btn, flex: 1, background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>
     </div>
   </div>
@@ -2358,7 +2795,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 )}
 
 {tab === 'admin-r' && isAdmin && (() => {
-  const TOTAL_SEATS = 21;
+  const TOTAL_SEATS = seatPoolOf('Chennai').length;
+  const chennaiOcc = seatOccupancy(coworking, 'Chennai');
   const WORK_HOURS = 8;
 
   const parseId = (id) => {
@@ -2386,7 +2824,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     return sum;
   },0);
 
-  const seatsOccupied  = approvedCowork.reduce((s,c)=>s+parseInt(c.seats||0),0);
+  const numbered = Object.keys(chennaiOcc).length;
+  const seatsOccupied  = numbered > 0 ? numbered : approvedCowork.filter(c=>districtOf(c)==='Chennai').reduce((s,c)=>s+parseInt(c.seats||0),0);
   const cwOccPct       = Math.min(100,Math.round((seatsOccupied/TOTAL_SEATS)*100));
   const hallApprovalPct= bookings.length>0?Math.round((approvedBookings.length/bookings.length)*100):0;
   const cwApprovalPct  = coworking.length>0?Math.round((approvedCowork.length/coworking.length)*100):0;
@@ -2510,9 +2949,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           </div>
           {/* Seat map */}
           <div style={{ display:'grid', gridTemplateColumns:'repeat(7,1fr)', gap:'4px', marginTop:'1rem' }}>
-            {Array.from({length:TOTAL_SEATS},(_,i)=>(
-              <div key={i} style={{ aspectRatio:'1', borderRadius:'4px', background:i<seatsOccupied?'#2B4C7E':'#e5e7eb', display:'flex', alignItems:'center', justifyContent:'center', fontSize:'9px', color:i<seatsOccupied?'#fff':'#9ca3af', fontWeight:'600' }}>{i+1}</div>
-            ))}
+            {seatPoolOf('Chennai').map((seat,i)=>{
+              const occupied = numbered>0 ? !!chennaiOcc[seat] : i<seatsOccupied;
+              return <div key={seat} title={chennaiOcc[seat] ? `${seat} · ${chennaiOcc[seat].company}` : seat} style={{ aspectRatio:'1', borderRadius:'4px', background:occupied?'#2B4C7E':'#e5e7eb', display:'flex', alignItems:'center', justifyContent:'center', fontSize:'9px', color:occupied?'#fff':'#9ca3af', fontWeight:'600' }}>{i+1}</div>;
+            })}
           </div>
           <div style={{ display:'flex', gap:'1rem', marginTop:'0.5rem', fontSize:'0.72rem', color:'#6b7280' }}>
             <span><span style={{ display:'inline-block', width:'10px', height:'10px', background:'#2B4C7E', borderRadius:'2px', marginRight:'3px' }} />Occupied</span>
@@ -2815,6 +3255,81 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   </div>
 )}
 
+      {agrModal && (() => {
+        const m = agrModal, n = agrNumbers(m), set = (p) => setAgrModal({ ...m, ...p });
+        const L = { display: 'block', marginBottom: '0.25rem', color: '#2B4C7E', fontWeight: '600', fontSize: '0.85rem' };
+        const seats = parseInt(m.c.seats, 10) || 0;
+        return (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+          <div style={{ background: '#ffffff', borderRadius: '12px', padding: '1.5rem', maxWidth: '720px', width: '94%', maxHeight: '92vh', overflowY: 'auto', border: '2px solid #2B4C7E' }}>
+            <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginTop: 0 }}>📄 Issue {m.type === 'long' ? 'Sub-Lease Agreement (with Schedules A & B)' : 'Short-Term Usage Agreement'}</h2>
+            <p style={{ color: '#6b7280', marginTop: 0, fontSize: '0.9rem' }}>{m.c.company} ({m.c.id}) · {formatDate(m.c.startDate)} → {formatDate(m.c.endDate)} ({termText(m.c.startDate, m.c.endDate)}) · Seats {seatsOf(m.c).join(', ')}. Check the details below; the PDF is generated on the StartupTN letterhead and saved in Drive.</p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem' }}>
+              <div><label style={L}>Agreement date (default: start date)</label><input type="date" max="2100-12-31" value={m.date} onChange={e => set({ date: e.target.value })} style={inp} /></div>
+              <div><label style={L}>Company (as in agreement)</label><input value={m.company} onChange={e => set({ company: e.target.value })} style={inp} /></div>
+              <div><label style={L}>Signatory name</label><input value={m.repName} onChange={e => set({ repName: e.target.value })} style={inp} /></div>
+              <div><label style={L}>Signatory designation</label><input value={m.repDesig} onChange={e => set({ repDesig: e.target.value })} style={inp} /></div>
+            </div>
+            <label style={{ ...L, marginTop: '0.75rem' }}>Registered office address</label>
+            <textarea value={m.address} onChange={e => set({ address: e.target.value })} rows={2} style={{ ...inp, resize: 'vertical' }} />
+            <label style={{ ...L, marginTop: '0.75rem' }}>Purpose of use</label>
+            <input value={m.purpose} onChange={e => set({ purpose: e.target.value })} style={inp} />
+            {m.type === 'short' ? (
+              <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#F0F9FF', borderRadius: '8px' }}>
+                <p style={{ margin: '0 0 0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Charges {m.c.payment ? `(payment verified: ₹${inr(m.c.payment.amount)}, treated as GST-inclusive)` : ''}</p>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem' }}>
+                  <div><label style={L}>Usage charges (₹)</label><input type="number" min="0" step="0.01" value={m.charges} onChange={e => set({ charges: parseFloat(e.target.value) || 0 })} style={inp} /></div>
+                  <div><label style={L}>GST {AGREEMENT.GST_PCT}% (₹)</label><input readOnly value={inr(n.gst)} style={{ ...inp, background: '#f3f4f6' }} /></div>
+                  <div><label style={L}>Total (₹)</label><input readOnly value={inr(n.total)} style={{ ...inp, background: '#f3f4f6' }} /></div>
+                </div>
+              </div>
+            ) : (
+              <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#F0F9FF', borderRadius: '8px' }}>
+                <p style={{ margin: '0 0 0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Schedule B — monthly lease rent</p>
+                {hasSmartCard(m.c) && <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem' }}>{!smartCardOk(m.c) && <span style={{ color: '#b45309' }}>⚠ Smart Card not verified against the company name. </span>}
+                  <input type="checkbox" checked={m.concession} onChange={e => set({ concession: e.target.checked, rate: AGREEMENT.RATE_PER_SEAT * (e.target.checked ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) })} /> Apply {AGREEMENT.SMARTCARD_PCT}% Smart Card concession (Smart Card No. {m.c.smartCard})</label>}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem' }}>
+                  <div><label style={L}>Rent per seat (₹)</label><input type="number" min="0" step="0.01" value={m.rate} onChange={e => set({ rate: parseFloat(e.target.value) || 0 })} style={inp} /></div>
+                  <div><label style={L}>× {seats} seat(s) (₹)</label><input readOnly value={inr(n.rent)} style={{ ...inp, background: '#f3f4f6' }} /></div>
+                  <div><label style={L}>GST {AGREEMENT.GST_PCT}% (₹)</label><input readOnly value={inr(n.gst)} style={{ ...inp, background: '#f3f4f6' }} /></div>
+                  <div><label style={L}>Monthly total (₹)</label><input readOnly value={inr(n.total)} style={{ ...inp, background: '#f3f4f6' }} /></div>
+                </div>
+                <p style={{ margin: '0.5rem 0 0', fontSize: '0.85rem', color: '#4b5563' }}>Security deposit held: ₹{inr(m.c.deposit && m.c.deposit.amount)} (verified) — printed in Clause 16 and Schedule B.</p>
+              </div>
+            )}
+            <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#F9FAFB', borderRadius: '8px', border: '1px solid #e5e7eb' }}>
+              <p style={{ margin: '0 0 0.5rem', color: '#2B4C7E', fontWeight: '600', fontSize: '0.9rem' }}>✍ Company's signature and seal (uploaded by the company)</p>
+              {!m.sig && <p style={{ margin: 0, color: '#6b7280', fontSize: '0.85rem' }}>Loading…</p>}
+              {m.sig && m.sig.error && <p style={{ margin: 0, color: '#b45309', fontSize: '0.85rem' }}>Could not load the uploads ({m.sig.error}).</p>}
+              {m.sig && !m.sig.error && <>
+                <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  {[['signature', 'Signature'], ['seal', 'Seal']].map(([k, lbl]) => (
+                    <div key={k} style={{ textAlign: 'center' }}>
+                      {m.sig[k] ? <img src={m.sig[k]} alt={lbl} style={{ maxHeight: '70px', maxWidth: '160px', border: '1px solid #e5e7eb', background: '#fff' }} /> : <div style={{ width: '130px', height: '60px', border: '1px dashed #d1d5db', color: '#9ca3af', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem' }}>not uploaded</div>}
+                      <div style={{ fontSize: '0.75rem', color: '#6b7280' }}>{lbl}</div>
+                    </div>))}
+                </div>
+                <label style={{ display: 'block', marginTop: '0.5rem', fontSize: '0.85rem' }}><input type="checkbox" checked={m.useSig} onChange={e => set({ useSig: e.target.checked })} /> Place these on the agreement (check that they belong to this company)</label>
+              </>}
+            </div>
+            <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#F9FAFB', borderRadius: '8px', border: '1px solid #e5e7eb' }}>
+              <label style={{ fontWeight: '600', color: '#2B4C7E', fontSize: '0.9rem' }}><input type="checkbox" checked={m.emailOn} onChange={e => set({ emailOn: e.target.checked })} /> Email the PDF to {m.c.email} from workspace@startuptn.in</label>
+              {m.emailOn && <>
+                <label style={{ ...L, marginTop: '0.5rem' }}>Subject</label>
+                <input value={m.subject} onChange={e => set({ subject: e.target.value })} style={inp} />
+                <label style={{ ...L, marginTop: '0.5rem' }}>Message (agreement PDF attached; the signature is added automatically; <code>{'{{AGREEMENT_NO}}'}</code> is replaced by the agreement number, e.g. {m.type === 'long' ? 'STN/CW-SL' : 'STN/CW-ST'}/2026-27/001, when generated)</label>
+                <textarea value={m.body} onChange={e => set({ body: e.target.value })} rows={7} style={{ ...inp, resize: 'vertical' }} />
+              </>}
+            </div>
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1rem', justifyContent: 'flex-end' }}>
+              <button disabled={m.busy} onClick={() => setAgrModal(null)} style={{ padding: '0.7rem 1.2rem', background: '#e5e7eb', color: '#1f2937', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Cancel</button>
+              <button disabled={m.busy} onClick={confirmAgreement} style={{ padding: '0.7rem 1.2rem', background: '#2B4C7E', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>{m.busy ? 'Generating…' : (m.emailOn ? 'Generate & email agreement' : 'Generate agreement')}</button>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
       {exitModal && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
           <div style={{ background: '#ffffff', borderRadius: '12px', padding: '2rem', maxWidth: '460px', width: '90%', border: '2px solid #2B4C7E' }}>
@@ -2831,6 +3346,146 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           </div>
         </div>
       )}
+
+      {seatModal && (() => {
+        const m = seatModal;
+        const district = districtOf(m.rec);
+        const pool = seatPoolOf(district);
+        const occ = seatOccupancy(coworking, district, m.rec.id);
+        const sel = m.selected;
+        const full = sel.length >= m.needed;
+        const toggle = (x) => {
+          if (occ[x]) return;
+          if (sel.includes(x)) setSeatModal({ ...m, selected: sel.filter(y => y !== x) });
+          else if (!full) setSeatModal({ ...m, selected: [...sel, x] });
+        };
+        const autoPick = () => {
+          const keep = sel.filter(x => !occ[x]);
+          const rest = pool.filter(x => !occ[x] && !keep.includes(x));
+          setSeatModal({ ...m, selected: [...keep, ...rest].slice(0, m.needed) });
+        };
+        const picked = pool.length ? sel : m.manual.split(',').map(x => x.trim()).filter(Boolean);
+        const ready = pool.length ? sel.length === m.needed : true;
+        const title = m.mode === 'approve' ? 'Approve request & allocate seats' : m.mode === 'renewal' ? 'Renewal: confirm seats' : (seatsOf(m.rec).length ? 'Change seats' : 'Allocate seats');
+        return (
+          <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+            <div style={{ background: '#fff', borderRadius: '12px', padding: '1.75rem', maxWidth: '780px', width: '94%', maxHeight: '90vh', overflow: 'auto', border: '2px solid #2B4C7E' }}>
+              <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginTop: 0 }}>🪑 {title}</h2>
+              <p style={{ color: '#374151', margin: '0 0 0.25rem' }}><strong>{m.rec.company}</strong> ({m.rec.id}) · {district}</p>
+              <p style={{ color: '#6b7280', margin: '0 0 1rem', fontSize: '0.9rem' }}>
+                {m.mode === 'renewal'
+                  ? <>After renewal this company has <strong>{m.needed}</strong> seat(s) (now {seatsOf(m.rec).length}). Untick seats that are released, tick new ones to add.</>
+                  : <>Seats requested: <strong>{m.needed}</strong></>}
+                {pool.length > 0 && <> · Selected: <strong style={{ color: ready ? '#059669' : '#b45309' }}>{sel.length} / {m.needed}</strong></>}
+              </p>
+              {pool.length > 0 ? (
+                <>
+                  <SeatPlan district={district} pool={pool} onPick={toggle}
+                    getState={(x) => { const other = occ[x]; return other ? { kind: 'taken', sub: other.company, title: `Taken by ${other.company}` } : sel.includes(x) ? { kind: 'selected', title: 'Selected' } : { kind: 'vacant', title: 'Vacant' }; }} />
+                  <div style={{ marginTop: '0.75rem' }}>
+                    <button type="button" onClick={autoPick} style={{ ...btn, padding: '0.35rem 0.9rem', fontSize: '0.85rem', background: '#e5e7eb', color: '#1f2937' }}>Pick the first {m.needed} vacant</button>
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <p style={{ color: '#6b7280', fontSize: '0.85rem', margin: '0 0 0.5rem' }}>No seat list is set up for {district} yet. Type the seat numbers separated by commas (optional).</p>
+                  <input value={m.manual} onChange={(e) => setSeatModal({ ...m, manual: e.target.value })} placeholder="e.g. Cowork-001, Cowork-002" style={inp} />
+                </div>
+              )}
+              {m.mode === 'approve' && (
+                <div style={{ marginTop: '1rem' }}>
+                  <label style={{ display: 'block', marginBottom: '0.35rem', color: '#2B4C7E', fontWeight: '600', fontSize: '0.9rem' }}>Message to the client (optional)</label>
+                  <textarea value={m.msg} onChange={(e) => setSeatModal({ ...m, msg: e.target.value })} style={{ ...inp, minHeight: '60px' }} />
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: '1rem', marginTop: '1.25rem' }}>
+                <button disabled={!ready} onClick={() => { const fn = m.onConfirm; const msg = m.msg; setSeatModal(null); fn(picked, msg); }}
+                  style={{ ...btn, flex: 1, opacity: ready ? 1 : 0.5, cursor: ready ? 'pointer' : 'not-allowed' }}>
+                  {m.mode === 'approve' ? 'Approve & allocate' : m.mode === 'renewal' ? 'Confirm seats & verify renewal' : 'Save seats'}
+                </button>
+                <button onClick={() => setSeatModal(null)} style={{ ...btn, flex: 1, background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {initSeatModal && (() => {
+        const plan = planInitialSeats(coworking);
+        const ready = plan.filter(p => !p.problem && !p.already).length;
+        return (
+          <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+            <div style={{ background: '#fff', borderRadius: '12px', padding: '1.75rem', maxWidth: '760px', width: '94%', maxHeight: '88vh', overflow: 'auto', border: '2px solid #2B4C7E' }}>
+              <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginTop: 0 }}>Seat numbers for existing companies</h2>
+              <p style={{ color: '#6b7280', marginTop: 0, fontSize: '0.9rem' }}>Check each row, then apply. Rows with a warning are skipped; you can allocate those by hand with "Allocate seats" on the card.</p>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                  <thead><tr style={{ background: '#f9fafb', borderBottom: '2px solid #2B4C7E' }}>
+                    {['Company', 'Seats', 'Matched booking(s)', 'Result'].map(h => <th key={h} style={{ padding: '0.5rem', textAlign: 'left', color: '#2B4C7E' }}>{h}</th>)}
+                  </tr></thead>
+                  <tbody>{plan.map(p => (
+                    <tr key={p.company} style={{ borderBottom: '1px solid #e5e7eb', verticalAlign: 'top' }}>
+                      <td style={{ padding: '0.5rem', color: '#1f2937', fontWeight: '600' }}>{p.company}</td>
+                      <td style={{ padding: '0.5rem', color: '#374151' }}>{p.seats.join(', ')}</td>
+                      <td style={{ padding: '0.5rem', color: '#6b7280' }}>{p.recs.length ? p.recs.map(r => `${r.id} (${r.company})`).join(', ') : '—'}</td>
+                      <td style={{ padding: '0.5rem', color: p.problem ? '#b45309' : p.already ? '#6b7280' : '#059669', fontWeight: '600' }}>{p.problem ? `⚠ ${p.problem}` : p.already ? 'Already assigned' : 'Will assign'}</td>
+                    </tr>))}</tbody>
+                </table>
+              </div>
+              <div style={{ display: 'flex', gap: '1rem', marginTop: '1.25rem' }}>
+                <button disabled={!ready} onClick={applyInitialSeats} style={{ ...btn, flex: 1, opacity: ready ? 1 : 0.5 }}>Apply to {ready} company row(s)</button>
+                <button onClick={() => setInitSeatModal(false)} style={{ ...btn, flex: 1, background: '#e5e7eb', color: '#1f2937' }}>Close</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {verifyModal && (() => {
+        const { rec: vc, payment: vp, isRenewal, problems, from: vFrom, to: vTo } = verifyModal;
+        const row = (k, v) => <div style={{ display: 'flex', gap: '0.75rem', padding: '0.3rem 0', borderBottom: '1px solid #f3f4f6' }}><span style={{ width: '9rem', color: '#6b7280' }}>{k}</span><strong style={{ color: '#1f2937', wordBreak: 'break-all' }}>{v}</strong></div>;
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
+            <div style={{ background: 'white', borderRadius: '12px', padding: '1.5rem', maxWidth: '520px', width: '100%', maxHeight: '90vh', overflow: 'auto' }}>
+              <h3 style={{ margin: '0 0 0.25rem', color: '#2B4C7E' }}>Confirm {isRenewal ? 'renewal ' : ''}payment</h3>
+              <p style={{ margin: '0 0 1rem', color: '#6b7280', fontSize: '0.9rem' }}>Please check the details against your bank / UPI statement before verifying.</p>
+              {row('Company', vc.company || vc.name)}
+              {row('Coworking ID', vc.id)}
+              <div style={{ padding: '0.5rem 0', borderBottom: '1px solid #f3f4f6' }}>
+                <div style={{ color: '#6b7280', marginBottom: '0.3rem' }}>Period this payment covers (editable)</div>
+                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <input type="date" max="2100-12-31" value={vFrom} onChange={e => setVerifyModal({ ...verifyModal, from: e.target.value })} style={{ ...inp, padding: '0.4rem' }} />
+                  <span>to</span>
+                  <input type="date" max="2100-12-31" value={vTo} min={vFrom} onChange={e => setVerifyModal({ ...verifyModal, to: e.target.value })} style={{ ...inp, padding: '0.4rem' }} />
+                </div>
+                <div style={{ color: '#6b7280', fontSize: '0.8rem', marginTop: '0.3rem' }}>Client said: {vp.periodFrom ? `${formatDate(vp.periodFrom)} to ${formatDate(vp.periodTo)}` : 'not stated'} · Record: {formatDate(isRenewal ? vc.renewal.startDate : vc.startDate)} to {formatDate(isRenewal ? vc.renewal.endDate : vc.endDate)}</div>
+              </div>
+              {row('Seats', isRenewal ? vc.renewal.newSeats : vc.seats)}
+              {isRenewal && row('Cycle', `${vc.cycle || 1} → ${(vc.cycle || 1) + 1}`)}
+              {row('Amount', `₹${inr(vp.amount || 0)}`)}
+              {row('Mode', vp.mode || '-')}
+              {row('Reference no.', vp.reference || '-')}
+              {row('Submitted', vp.submittedOn ? new Date(vp.submittedOn).toLocaleString() : '-')}
+              {problems.length > 0 && (
+                <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'rgba(220,38,38,0.08)', border: '1px solid #dc2626', borderRadius: '8px', color: '#991b1b', fontSize: '0.9rem' }}>
+                  <strong>⚠ Check this reference number</strong>
+                  {problems.map((p, i) => <div key={i} style={{ marginTop: '0.25rem' }}>• {p}</div>)}
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.25rem', flexWrap: 'wrap' }}>
+                <button onClick={() => {
+                  if (!vFrom || !vTo || vTo < vFrom) { alert('Please set a valid period for this payment.'); return; }
+                  setVerifyModal(null);
+                  const adj = isRenewal ? { ...vc, renewal: { ...vc.renewal, startDate: vFrom, endDate: vTo } } : { ...vc, startDate: vFrom, endDate: vTo };
+                  verifyPayment(vc.id, null, null, adj);
+                }} style={{ flex: 1, padding: '0.7rem', background: problems.length ? 'rgba(245,166,35,0.15)' : 'rgba(13,140,79,0.12)', color: problems.length ? '#92600a' : '#059669', border: `2px solid ${problems.length ? '#F5A623' : '#059669'}`, borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>{problems.length ? 'Verify anyway' : 'Yes, verify'}</button>
+                <button onClick={() => { setVerifyModal(null); rejectPayment(vc); }} style={{ flex: 1, padding: '0.7rem', background: 'rgba(220,38,38,0.1)', color: '#dc2626', border: '2px solid #dc2626', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Reject</button>
+                <button onClick={() => setVerifyModal(null)} style={{ flex: 1, padding: '0.7rem', background: '#e5e7eb', color: '#1f2937', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Cancel</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {emailModal && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>

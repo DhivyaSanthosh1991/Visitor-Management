@@ -87,13 +87,14 @@ export const statusMeta = (c) => {
 };
 
 // Applies a verified renewal to the record. Returns the updated coworking record.
-export const applyRenewal = (c, verifiedOn) => {
+export const applyRenewal = (c, verifiedOn, seatNos) => {
   const r = c.renewal;
   const prev = {
     cycle: c.cycle || 1,
     startDate: c.startDate,
     endDate: c.endDate,
     seats: c.seats,
+    seatNos: Array.isArray(c.seatNos) ? c.seatNos : [],
     payment: c.payment || null,
   };
   return {
@@ -103,6 +104,7 @@ export const applyRenewal = (c, verifiedOn) => {
     startDate: r.startDate,
     endDate: r.endDate,
     seats: String(r.newSeats),
+    seatNos: Array.isArray(seatNos) ? seatNos : (Array.isArray(c.seatNos) ? c.seatNos : []),
     status: 'approved',
     paymentStatus: 'paid',
     payment: { ...r.payment, verifiedOn },
@@ -144,4 +146,227 @@ export const hallDateInfo = (b) => {
   const d = daysUntil(b.date);
   if (d === null) return null;
   return { kind: d < 0 ? 'past' : d === 0 ? 'today' : 'upcoming', days: d, confirmed: b.status === 'approved' };
+};
+
+// ---- Regional hubs: districts, co-working seats, halls ----
+export const DISTRICTS = ['Chennai', 'Coimbatore', 'Erode', 'Hosur', 'Madurai', 'Salem', 'Thanjavur', 'Thoothukudi', 'Tirunelveli', 'Trichy', 'Villupuram']; // alphabetical
+export const DEFAULT_DISTRICT = 'Chennai'; // records saved before districts existed are all Chennai
+// Hubs with no space yet: hidden from public booking forms (still visible to admin)
+export const CLOSED_HUBS = ['Trichy'];
+
+export const districtOf = (c) => (c && c.district) || DEFAULT_DISTRICT;
+export const hallDistrict = (h) => (h && h.district) || DEFAULT_DISTRICT;
+
+export const seatLabel = (n) => `Cowork-${String(n).padStart(3, '0')}`;
+// Co-working seats per hub, as zones (a hub with two areas lists both, numbering continues Cowork-001 ...).
+// Chennai (CMRL, 10th floor) has its own floor plan in SeatPlan.jsx.
+export const COWORK_ZONES = {
+  Chennai: [33],
+  Coimbatore: [52, 9],
+  Hosur: [6],
+  Madurai: [20],
+  Salem: [30],
+  Thanjavur: [20, 12],
+  Thoothukudi: [35, 20],
+  Tirunelveli: [30],
+  Villupuram: [27],
+};
+export const SEAT_POOLS = Object.fromEntries(Object.entries(COWORK_ZONES).map(([d, z]) =>
+  [d, Array.from({ length: z.reduce((a, b) => a + b, 0) }, (_, i) => seatLabel(i + 1))]));
+// [{title, seats:[...]}] for hubs that have more than one area
+export const seatZonesOf = (district) => {
+  const z = COWORK_ZONES[district] || []; let at = 1;
+  return z.map((n, i) => { const seats = Array.from({ length: n }, (_, k) => seatLabel(at + k)); at += n; return { title: `Area ${i + 1} · ${n} seats`, seats }; });
+};
+export const coworkDistricts = () => DISTRICTS.filter(d => !CLOSED_HUBS.includes(d) && (SEAT_POOLS[d] || []).length > 0);
+
+// Halls / meeting rooms per hub (added to Hall Inventory with one click by admin). capacity '' = not provided yet.
+export const HALL_KINDS = ['Training / Conference Hall', 'Meeting Room', 'Board Room'];
+const TC = HALL_KINDS[0], MR = HALL_KINDS[1], BR = HALL_KINDS[2];
+export const REGIONAL_HALLS = [
+  ['Madurai', TC, 'Training / Conference Hall', 60], ['Madurai', MR, 'Meeting Hall 1', ''], ['Madurai', MR, 'Meeting Hall 2', ''],
+  ['Coimbatore', TC, 'Training / Conference Hall 1', 40], ['Coimbatore', TC, 'Training / Conference Hall 2', 40],
+  ['Coimbatore', MR, 'Meeting Hall 1', 4], ['Coimbatore', MR, 'Meeting Hall 2', 4], ['Coimbatore', MR, 'Meeting Hall 3', 8], ['Coimbatore', BR, 'Board Room', 20],
+  ['Villupuram', MR, 'Meeting Hall', 7], ['Villupuram', TC, 'Training / Conference Room', 24],
+  ['Salem', TC, 'Training Hall', 50], ['Salem', BR, 'Board Room', ''],
+  ['Erode', TC, 'Training Hall', 56], ['Erode', BR, 'Board Room', 10], ['Erode', MR, 'Meeting Hall', 4],
+  ['Tirunelveli', TC, 'Training Hall', ''],
+  ['Thoothukudi', BR, 'Board Room', 10], ['Thoothukudi', MR, 'Meeting Hall 1', 4], ['Thoothukudi', MR, 'Meeting Hall 2', 4], ['Thoothukudi', TC, 'Conference / Training Hall', 60],
+  ['Thanjavur', MR, 'Meeting Hall 1', 4], ['Thanjavur', MR, 'Meeting Hall 2', 4], ['Thanjavur', TC, 'Training Hall', 50], ['Thanjavur', BR, 'Board Room', 15],
+  ['Hosur', MR, 'Meeting Room', ''],
+].map(([district, kind, name, capacity]) => ({ district, kind, name, capacity }));
+// Name stored on a booking. Chennai keeps the plain hall name so existing bookings group together.
+export const hallLabel = (h) => (h ? (hallDistrict(h) === DEFAULT_DISTRICT ? h.name : `${h.name} (${hallDistrict(h)})`) : '');
+export const seatPoolOf = (district) => SEAT_POOLS[district] || [];
+
+// A booking holds its seats from approval until it is exited or rejected
+export const holdsSeats = (c) => !!c && c.status !== 'rejected' && c.status !== 'exited' && c.approvalStatus !== 'rejected' &&
+  (c.status === 'approved' || c.approvalStatus === 'approved');
+
+export const seatsOf = (c) => (c && Array.isArray(c.seatNos) ? c.seatNos : []);
+
+// seat -> booking that currently holds it (optionally ignoring one record, e.g. the one being edited)
+export const seatOccupancy = (coworking, district, ignoreId = null) => {
+  const map = {};
+  (coworking || []).forEach((c) => {
+    if (!holdsSeats(c) || districtOf(c) !== district || c.id === ignoreId) return;
+    seatsOf(c).forEach((s) => { map[s] = c; });
+  });
+  return map;
+};
+
+export const vacantSeats = (coworking, district, ignoreId = null) => {
+  const occ = seatOccupancy(coworking, district, ignoreId);
+  return seatPoolOf(district).filter((s) => !occ[s]);
+};
+
+// Seats given by the admin for the existing companies (applied once from the Coworking tab)
+export const INITIAL_SEATS = [
+  { company: 'GEMS Intelligence', seats: ['Cowork-001', 'Cowork-002'] },
+  { company: 'EGROW BUSINESS ADVISORY', seats: ['Cowork-003'] },
+  { company: 'APK CHEMICALS', seats: ['Cowork-004'] },
+  { company: 'YaaraLabs', seats: ['Cowork-005', 'Cowork-006', 'Cowork-007', 'Cowork-008', 'Cowork-009', 'Cowork-014'] },
+  { company: 'TETRAWINGS AVIATION PRIVATE LIMITED', seats: ['Cowork-010'] },
+  { company: 'Shortfundly', seats: ['Cowork-011', 'Cowork-015', 'Cowork-016', 'Cowork-017', 'Cowork-018'] },
+  { company: 'Peachpath services LLP', seats: ['Cowork-012'] },
+  { company: 'Firstmelon Software Systems Private Limited', seats: ['Cowork-013'] },
+  { company: 'Oneyes Infotech solutions Pvt Ltd', seats: ['Cowork-020', 'Cowork-021'] },
+];
+
+// Works out which live bookings each seeded company matches, and how to split its seats between them
+export const planInitialSeats = (coworking) => {
+  const live = (coworking || []).filter((c) => holdsSeats(c) && districtOf(c) === DEFAULT_DISTRICT);
+  return INITIAL_SEATS.map((row) => {
+    const key = companyKey(row.company);
+    let recs = live.filter((c) => companyKey(c.company) === key);
+    if (!recs.length) recs = live.filter((c) => { const k = companyKey(c.company); return k && (k.startsWith(key) || key.startsWith(k)); });
+    recs = [...recs].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    const want = recs.reduce((n, r) => n + (parseInt(r.seats, 10) || 0), 0);
+    const assignments = [];
+    let i = 0;
+    recs.forEach((r) => {
+      const n = parseInt(r.seats, 10) || 0;
+      assignments.push({ rec: r, seatNos: row.seats.slice(i, i + n) });
+      i += n;
+    });
+    const already = recs.length > 0 && recs.every((r) => JSON.stringify(seatsOf(r)) === JSON.stringify(assignments.find((a) => a.rec === r).seatNos));
+    let problem = '';
+    const occ = seatOccupancy(coworking, DEFAULT_DISTRICT);
+    const taken = row.seats.find((x) => occ[x] && !recs.includes(occ[x]));
+    if (taken) problem = `${taken} is already held by ${occ[taken].company}`;
+    else if (!recs.length) problem = 'No active booking found for this company name';
+    else if (want !== row.seats.length) problem = `Booking(s) have ${want} seat(s) but ${row.seats.length} seat number(s) were given`;
+    return { ...row, recs, assignments, want, already, problem };
+  });
+};
+
+// ---- Agreements (short-term usage agreement / sub-lease agreement) ----
+export const AGREEMENT = {
+  SHORT_MAX_MONTHS: 3,   // up to and including 3 months -> short agreement, longer -> sub-lease agreement
+  RATE_PER_SEAT: 5000,   // monthly lease rent per seat (Schedule B), excl. GST
+  GST_PCT: 18,
+  DEPOSIT_MONTHS: 2,     // security deposit = 2 months' rent
+  SMARTCARD_PCT: 20,     // Smart Card concession
+  DISTRICT: 'Chennai',   // agreements are drafted for the Nandanam (Chennai) premises only
+};
+
+export const addMonthsStr = (dateStr, n) => {
+  const d = new Date(`${dateStr}T00:00:00`);
+  const day = d.getDate();
+  d.setMonth(d.getMonth() + n);
+  if (d.getDate() !== day) d.setDate(0); // 31 Nov -> 30 Nov
+  return toDateStr(d);
+};
+
+// 'short' when the end date falls within 3 calendar months of the start date, else 'long'
+export const agreementTypeOf = (c) => {
+  if (!c || !c.startDate || !c.endDate) return 'short';
+  const limit = addDays(addMonthsStr(c.startDate, AGREEMENT.SHORT_MAX_MONTHS), -1);
+  return c.endDate <= limit ? 'short' : 'long';
+};
+
+// "3 months", "1 month 5 days", "10 days"
+export const termText = (startDate, endDate) => {
+  if (!startDate || !endDate) return '';
+  let months = 0;
+  while (addDays(addMonthsStr(startDate, months + 1), -1) <= endDate) months++;
+  const rest = Math.round((new Date(`${endDate}T00:00:00`) - new Date(`${addMonthsStr(startDate, months)}T00:00:00`)) / 86400000) + 1;
+  const days = rest > 0 && months > 0 ? rest : (months === 0 ? rest : 0);
+  const parts = [];
+  if (months) parts.push(`${months} month${months > 1 ? 's' : ''}`);
+  if (days > 0) parts.push(`${days} day${days > 1 ? 's' : ''}`);
+  return parts.join(' ') || '1 day';
+};
+
+export const hasSmartCard = (c) => !!(c && String(c.smartCard || '').trim());
+// The concession applies only to Smart Cards whose number matched the company name
+export const smartCardOk = (c) => hasSmartCard(c) && !!(c.smartCardCheck && c.smartCardCheck.status === 'verified');
+export const ratePerSeat = (c) =>
+  Math.round(AGREEMENT.RATE_PER_SEAT * (smartCardOk(c) ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) * 100) / 100;
+export const monthlyRent = (c) => Math.round(ratePerSeat(c) * (parseInt(c.seats, 10) || 0) * 100) / 100;
+// Refundable deposit: two months' rent plus GST
+export const depositBase = (c) => Math.round(monthlyRent(c) * AGREEMENT.DEPOSIT_MONTHS * 100) / 100;
+export const depositDue = (c) => Math.round(depositBase(c) * (1 + AGREEMENT.GST_PCT / 100) * 100) / 100;
+
+export const needsDeposit = (c) => isActive(c) && agreementTypeOf(c) === 'long';
+export const depositStatus = (c) => (c && c.deposit && c.deposit.status) || 'none'; // none | submitted | verified
+export const depositOk = (c) => !needsDeposit(c) || depositStatus(c) === 'verified';
+
+export const agreementsOf = (c) => (c && Array.isArray(c.agreements) ? c.agreements : []);
+export const agreementForCycle = (c) => agreementsOf(c).filter(a => a.cycle === (c.cycle || 1)).slice(-1)[0] || null;
+export const inr = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+// ---------- Payment reference checks & pulling back a verification ----------
+export const normRef = (s) => String(s || '').toLowerCase().replace(/[\s\-_/]/g, '');
+
+// Every reference number a record has ever used (initial, renewal, earlier cycles, deposit)
+export const refsOf = (c) => {
+  const out = [];
+  const add = (p, label) => { if (p && p.reference) out.push({ ref: p.reference, label }); };
+  add(c.payment, c.renewal ? `cycle ${c.cycle || 1} payment` : 'current payment');
+  add(c.renewal && c.renewal.payment, 'pending renewal payment');
+  (c.history || []).forEach(h => add(h.payment, `cycle ${h.cycle} payment`));
+  add(c.deposit && c.deposit.payment, 'security deposit');
+  return out;
+};
+
+// Reasons a reference number looks wrong: it is a Coworking ID, or already used somewhere else.
+// `skipLabel` leaves out the payment being checked (the one the reference itself came from).
+export const refProblems = (records, rec, ref, skipLabel = null) => {
+  const n = normRef(ref);
+  if (!n) return [];
+  const out = [];
+  if (records.some(r => normRef(r.id) === n))
+    out.push(`"${ref}" is a Coworking ID${normRef(rec.id) === n ? ' (their own)' : ''}, not a bank / UPI transaction number.`);
+  records.forEach(r => refsOf(r).forEach(x => {
+    if (normRef(x.ref) !== n) return;
+    if (r.firebaseId === rec.firebaseId && x.label === skipLabel) return;
+    out.push(`Already used by ${r.company || r.name} (${r.id}) for ${x.label}.`);
+  }));
+  return out;
+};
+
+// Can the latest verification be pulled back? (only when no newer renewal is pending)
+export const canPullBack = (c) =>
+  !!c && !c.renewal && c.status === 'approved' && c.paymentStatus === 'paid' && !!(c.payment && c.payment.verifiedOn);
+
+// Undo a verification: a renewal goes back to "payment submitted" (previous cycle restored);
+// a first payment goes back to "submitted / awaiting verification".
+export const pullBackVerification = (c) => {
+  const { verifiedOn, ...pay } = c.payment || {};
+  const hist = Array.isArray(c.history) ? c.history : [];
+  const prev = hist[hist.length - 1];
+  if (prev && (c.cycle || 1) > 1 && prev.cycle === (c.cycle || 1) - 1) {
+    const seatsNow = parseInt(c.seats, 10) || 0;
+    const seatsPrev = parseInt(prev.seats, 10) || 0;
+    return {
+      ...c, history: hist.slice(0, -1), cycle: prev.cycle,
+      startDate: prev.startDate, endDate: prev.endDate, seats: String(prev.seats),
+      seatNos: Array.isArray(prev.seatNos) ? prev.seatNos : [],
+      status: 'approved', paymentStatus: 'paid', payment: prev.payment || null, reminderSentFor: null,
+      renewal: { startDate: c.startDate, endDate: c.endDate, newSeats: String(seatsNow), removeIds: [], release: [],
+        addCount: Math.max(0, seatsNow - seatsPrev), paymentStatus: 'submitted', payment: pay }
+    };
+  }
+  return { ...c, status: 'pending', paymentStatus: 'submitted', payment: pay, reminderSentFor: null };
 };

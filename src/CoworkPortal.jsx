@@ -6,8 +6,9 @@ import {
 import {
   PAYMENT_INSTRUCTIONS, PAYMENT_MODES,
   addDays, daysUntil, formatDate, isActive, isPaid, isExited,
-  activeMembers, canAddMembers, seatsFree, canRenew, statusMeta, needsApproval
-} from './coworkUtils';
+  activeMembers, canAddMembers, seatsFree, canRenew, statusMeta, needsApproval, districtOf, seatsOf,
+  needsDeposit, depositStatus, depositDue, depositBase, inr, refProblems } from './coworkUtils';
+import { uploadSignature, mailEnabled } from './mailer';
 
 const EMPTY_MEMBER = {
   name: '', designation: '', contactNumber: '', alternateContact: '', email: '',
@@ -27,6 +28,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   const [busy, setBusy] = useState(false);
 
   const [payForm, setPayForm] = useState({ amount: '', mode: 'UPI', reference: '' });
+  const [depForm, setDepForm] = useState({ mode: 'UPI', reference: '' });
   const [memberForm, setMemberForm] = useState(EMPTY_MEMBER);
   const [editingMember, setEditingMember] = useState(null);
   const [renewForm, setRenewForm] = useState(null);
@@ -55,20 +57,35 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   const needsInitialPayment = rec && !isExited(rec) && rec.status !== 'rejected' && !awaitingApproval && !isPaid(rec) && rec.paymentStatus !== 'submitted';
   const initialSubmitted = rec && !isPaid(rec) && rec.paymentStatus === 'submitted';
 
+  // A transaction number must be new: not a Coworking ID, not used before (by anyone)
+  const refBlocked = (ref) => {
+    const probs = refProblems(coworking, rec, ref, null);
+    if (!probs.length) return false;
+    alert('This reference number cannot be accepted:\n\n' + probs.map(p => '• ' + p).join('\n') + '\n\nPlease enter the actual bank / UPI transaction number of this payment.');
+    return true;
+  };
+
   const submitPayment = async (target) => {
     if (!(parseFloat(payForm.amount) > 0)) { alert('Enter the amount paid.'); return; }
     if (!payForm.reference.trim()) { alert('Enter the transaction / reference number.'); return; }
+    if (refBlocked(payForm.reference)) return;
+    const dflt = target === 'renewal' ? rec.renewal : rec;
+    const from = payForm.periodFrom || dflt.startDate, to = payForm.periodTo || dflt.endDate;
+    const okD = (d) => /^(20\d\d|2100)-\d\d-\d\d$/.test(d || '');
+    if (!okD(from) || !okD(to) || to < from) { alert('Please confirm the period this payment is for (from and to dates).'); return; }
+    if (!confirm(`Please confirm: this payment of ₹${payForm.amount} is for the period ${formatDate(from)} to ${formatDate(to)}.`)) return;
     setBusy(true);
     try {
       const payment = {
         amount: parseFloat(payForm.amount), mode: payForm.mode,
-        reference: payForm.reference.trim(), submittedOn: new Date().toISOString()
+        reference: payForm.reference.trim(), submittedOn: new Date().toISOString(),
+        periodFrom: from, periodTo: to
       };
       const updated = target === 'renewal'
         ? { ...rec, renewal: { ...rec.renewal, paymentStatus: 'submitted', payment } }
         : { ...rec, paymentStatus: 'submitted', payment };
       await save(updated);
-      setPayForm({ amount: '', mode: 'UPI', reference: '' });
+      setPayForm({ amount: '', mode: 'UPI', reference: '', periodFrom: '', periodTo: '' });
       alert('Payment details submitted. StartupTN will verify and confirm shortly.');
     } catch (err) { console.error(err); alert('Error submitting payment!'); }
     setBusy(false);
@@ -89,8 +106,98 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
             {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}</select></div>
         <div><label style={label}>Transaction / Reference No. *</label>
           <input type="text" value={payForm.reference} onChange={e => setPayForm({ ...payForm, reference: e.target.value })} style={inp} /></div>
+        <div><label style={label}>Payment is for the period - from *</label>
+          <input type="date" max="2100-12-31" value={payForm.periodFrom || (target === 'renewal' ? rec.renewal.startDate : rec.startDate) || ''} onChange={e => setPayForm({ ...payForm, periodFrom: e.target.value })} style={inp} /></div>
+        <div><label style={label}>to *</label>
+          <input type="date" max="2100-12-31" value={payForm.periodTo || (target === 'renewal' ? rec.renewal.endDate : rec.endDate) || ''} onChange={e => setPayForm({ ...payForm, periodTo: e.target.value })} style={inp} /></div>
       </div>
+      <p style={{ color: '#6b7280', fontSize: '0.8rem', margin: '0.5rem 0 0' }}>Change the dates if you are paying for a different (e.g. earlier, pending) month.</p>
       <button disabled={busy} onClick={() => submitPayment(target)} style={{ ...btn, marginTop: '1rem', background: '#F5A623' }}>Submit Payment Details</button>
+    </div>
+  );
+
+
+  // ---------- security deposit (bookings longer than 3 months) ----------
+  const submitDeposit = async () => {
+    if (!depForm.reference.trim()) { alert('Enter the transaction / reference number.'); return; }
+    if (refBlocked(depForm.reference)) return;
+    setBusy(true);
+    try {
+      const deposit = { amount: depositDue(rec), status: 'submitted',
+        payment: { mode: depForm.mode, reference: depForm.reference.trim(), submittedOn: new Date().toISOString() } };
+      await save({ ...rec, deposit });
+      setDepForm({ mode: 'UPI', reference: '' });
+      alert('Deposit payment details submitted. StartupTN will verify and confirm shortly.');
+    } catch (err) { console.error(err); alert('Error submitting deposit!'); }
+    setBusy(false);
+  };
+
+  const renderDeposit = () => {
+    const st = depositStatus(rec);
+    if (st === 'verified') return (
+      <div style={{ background: '#ECFDF5', border: '1px solid #6ee7b7', borderRadius: '10px', padding: '0.75rem 1.25rem', marginBottom: '1.5rem', color: '#065f46' }}>
+        ✅ Security deposit of ₹{inr(rec.deposit.amount)} received. Your sub-lease agreement is issued by StartupTN after this.
+      </div>);
+    if (st === 'submitted') return <WaitingBox text={`Security deposit ₹${inr(rec.deposit.amount)} (Ref ${rec.deposit.payment?.reference}) submitted. Waiting for StartupTN to verify.`} />;
+    return (
+      <div style={{ background: '#FFFBEB', border: '2px solid #F5A623', borderRadius: '10px', padding: '1.5rem', marginBottom: '1.5rem' }}>
+        <h3 style={{ color: '#2B4C7E', margin: '0 0 0.5rem', fontWeight: '700' }}>🔒 Pay your security deposit</h3>
+        <p style={{ color: '#6b7280', fontSize: '0.9rem', margin: '0 0 0.75rem' }}>
+          Your booking is longer than 3 months, so a co-working space sub-lease agreement applies. It needs an interest-free, refundable security deposit of two months' rent (₹{inr(depositBase(rec))}) plus 18% GST, i.e. <strong>₹{inr(depositDue(rec))}</strong>. {PAYMENT_INSTRUCTIONS.split('.')[0]}. Enter the transaction details below.
+        </p>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
+          <div><label style={label}>Payment mode *</label>
+            <select value={depForm.mode} onChange={e => setDepForm({ ...depForm, mode: e.target.value })} style={inp}>
+              {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}</select></div>
+          <div><label style={label}>Transaction / Reference No. *</label>
+            <input type="text" value={depForm.reference} onChange={e => setDepForm({ ...depForm, reference: e.target.value })} style={inp} /></div>
+        </div>
+        <button disabled={busy} onClick={submitDeposit} style={{ ...btn, marginTop: '1rem', background: '#F5A623' }}>Submit Deposit Details (₹{inr(depositDue(rec))})</button>
+      </div>);
+  };
+
+
+  // ---------- signature & seal for the agreement ----------
+  const shrinkImage = (file) => new Promise((resolve, reject) => {
+    if (!/^image\/(png|jpeg)$/.test(file.type)) { reject(new Error('Please choose a PNG or JPG image.')); return; }
+    const img = new Image(); const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 700 / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
+      resolve(cv.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.9));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read the image.')); };
+    img.src = url;
+  });
+
+  const sendSignature = async (kind, file) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const dataUrl = await shrinkImage(file);
+      const r = await uploadSignature({ firebaseId: rec.firebaseId, id: rec.id, kind, dataUrl });
+      if (!r.ok) { alert(`Upload failed: ${r.error}`); setBusy(false); return; }
+      await save({ ...rec, [kind === 'seal' ? 'sealUploadedOn' : 'signatureUploadedOn']: new Date().toISOString() });
+      alert(kind === 'seal' ? 'Company seal uploaded.' : 'Signature uploaded.');
+    } catch (err) { alert(err.message || 'Upload failed.'); }
+    setBusy(false);
+  };
+
+  const renderSignatureBox = () => (
+    <div style={{ background: '#F0F9FF', border: '1px solid #93c5fd', borderRadius: '10px', padding: '1.25rem', marginBottom: '1.5rem' }}>
+      <h3 style={{ color: '#2B4C7E', margin: '0 0 0.5rem', fontWeight: '700' }}>✍ Signature &amp; company seal for your agreement</h3>
+      <p style={{ color: '#6b7280', fontSize: '0.9rem', margin: '0 0 0.75rem' }}>
+        Upload a clear image (PNG or JPG, preferably on a white background) of your authorised signatory's signature and your company seal. StartupTN places them on your agreement and emails you the signed copy. They are used only for this agreement.
+      </p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
+        {[['signature', 'Authorised signatory signature', rec.signatureUploadedOn], ['seal', 'Company seal', rec.sealUploadedOn]].map(([k, lbl, on]) => (
+          <div key={k}>
+            <label style={label}>{lbl} {on ? <span style={{ color: '#047857' }}>✔ uploaded {formatDate(on.slice(0, 10))}</span> : <span style={{ color: '#b45309' }}>— not uploaded</span>}</label>
+            <input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={e => { sendSignature(k, e.target.files[0]); e.target.value = ''; }} style={inp} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 
@@ -241,7 +348,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
               )}
             </p>
             <p style={{ margin: '0.25rem 0 0', color: '#1f2937' }}>
-              <strong>Seats:</strong> {rec.seats} &nbsp;|&nbsp; <strong>Members registered:</strong> {team.length} &nbsp;|&nbsp; <strong>Cycle:</strong> {rec.cycle || 1}
+              <strong>District:</strong> {districtOf(rec)} &nbsp;|&nbsp; <strong>Seats:</strong> {rec.seats}{seatsOf(rec).length > 0 && <> ({seatsOf(rec).join(', ')})</>} &nbsp;|&nbsp; <strong>Members registered:</strong> {team.length} &nbsp;|&nbsp; <strong>Cycle:</strong> {rec.cycle || 1}
             </p>
           </div>
 
@@ -264,6 +371,12 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
           {!isPaid(rec) && !isExited(rec) && rec.status !== 'rejected' && (
             <p style={{ color: '#6b7280', fontStyle: 'italic' }}>🔒 Member registration is locked until your request is approved and the payment is verified.</p>
           )}
+
+          {/* Signature & seal */}
+          {rec && isActive(rec) && mailEnabled && renderSignatureBox()}
+
+          {/* Security deposit */}
+          {rec && needsDeposit(rec) && renderDeposit()}
 
           {/* Pending renewal */}
           {r && !isExited(rec) && (

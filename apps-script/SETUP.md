@@ -43,3 +43,26 @@ Until both are set, the app keeps using the manual email dialog.
 - Daily limit: about 1,500 emails per Workspace account.
 
 - The "Send now from workspace@" button in the app's email dialog (booking approvals, rejections, etc.) uses the same script, so every email goes out from the shared mailbox whichever admin is signed in. After changing `Code.gs`, redeploy: Deploy > Manage deployments > pencil > Version: New version > Deploy.
+
+## Agreements (Issue agreement button)
+
+1. In Google Drive create a folder, e.g. **StartupTN Agreements**, and upload `agreements/Short_Term_Agreement_TEMPLATE.docx` and `agreements/Sub_Lease_Agreement_TEMPLATE.docx` into it.
+2. Add Script Property `AGREEMENTS_FOLDER_ID` = the folder ID (last part of the folder URL).
+3. Replace `Code.gs` and `appsscript.json` (new scopes: Drive, Documents), **Run `setupAgreementTemplates`** once and authorise. It converts the two files into Google Docs and stores `TEMPLATE_SHORT_ID` / `TEMPLATE_LONG_ID`. (Optional check: run `testAgreementTemplates`.)
+4. Deploy > Manage deployments > edit > **New version**.
+5. In `Code.gs` check `AGREEMENT_DEFAULTS`: signatory, working hours (Clause 22) and termination notice (Clause 27).
+
+To change agreement wording later, edit the two Google Docs (keep the `{{PLACEHOLDERS}}`).
+
+## Smart Card check and signature uploads
+
+1. Upload `agreements/data/smartcards.csv` into the same Drive folder as the templates.
+2. Run `importSmartCards` once. It creates the Google Sheet "StartupTN Smart Cards" and stores `SMARTCARD_SHEET_ID`. To update the list later, paste new rows at the bottom of that Sheet (same 5 columns, no re-import).
+3. Optional test: run `testSmartCard`.
+4. Replace `Code.gs`, deploy a **New version**. Uploaded signatures and seals are stored in a "Signatures" subfolder of the agreements folder.
+5. Paste the Joint Director's signature/seal image into the two Google Doc templates (left "For the Lessor / For StartupTN" column). The company's signature and seal are inserted automatically on the right.
+
+## Agreement numbers and register
+- Numbers follow the financial year (April-March): `STN/CW-ST/2026-27/001` (short-term), `STN/CW-SL/2026-27/001` (sub-lease). Counters restart each 1 April and are based on the agreement date.
+- Every generated agreement adds a row to the Google Sheet **StartupTN Agreement Register**, created automatically in the agreements folder on first use (ID kept in `AGREEMENT_REGISTER_ID`).
+- `appsscript.json` now also needs the Spreadsheets permission, so re-authorise when you run a function after pasting it.

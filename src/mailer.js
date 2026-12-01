@@ -43,3 +43,55 @@ export const sendAdminEmail = async ({ to, subject, body }) => {
     return { ok: false, error: err.message || 'network error' };
   }
 };
+
+// Generates the agreement PDF (from the Google Doc template) in Drive, optionally emails it. Admin only.
+export const issueAgreement = async ({ firebaseId, type, fields, email, useSignatures }) => {
+  if (!mailEnabled) return { ok: false, error: 'not configured' };
+  try {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, error: 'please sign in again' };
+    const idToken = await user.getIdToken();
+    const res = await fetch(URL_, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ secret: SECRET, action: 'issueAgreement', idToken, firebaseId, type, fields, email: email || null, useSignatures: !!useSignatures }),
+    });
+    const data = await res.json();
+    return data && data.ok ? data : { ok: false, error: (data && data.error) || 'unknown error' };
+  } catch (err) {
+    return { ok: false, error: err.message || 'network error' };
+  }
+};
+
+// Smart Card number vs company name (verdict only, checked on the server against the StartupTN Smart Card list)
+export const checkSmartCard = async ({ card, name }) => {
+  if (!mailEnabled) return { ok: false, error: 'not configured' };
+  try {
+    const res = await fetch(URL_, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ secret: SECRET, action: 'checkSmartCard', card, name }) });
+    return await res.json();
+  } catch (err) { return { ok: false, error: err.message || 'network error' }; }
+};
+
+// Lessee uploads the authorised signatory's signature / company seal (image data URL) for their agreement
+export const uploadSignature = async ({ firebaseId, id, kind, dataUrl }) => {
+  if (!mailEnabled) return { ok: false, error: 'not configured' };
+  try {
+    const res = await fetch(URL_, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ secret: SECRET, action: 'uploadSignature', firebaseId, id, kind, dataUrl }) });
+    return await res.json();
+  } catch (err) { return { ok: false, error: err.message || 'network error' }; }
+};
+
+// Admin: preview of the uploaded signature and seal
+export const getSignatures = async (firebaseId) => {
+  if (!mailEnabled) return { ok: false, error: 'not configured' };
+  try {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, error: 'please sign in again' };
+    const idToken = await user.getIdToken();
+    const res = await fetch(URL_, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ secret: SECRET, action: 'getSignatures', idToken, firebaseId }) });
+    return await res.json();
+  } catch (err) { return { ok: false, error: err.message || 'network error' }; }
+};

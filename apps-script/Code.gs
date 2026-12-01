@@ -28,6 +28,10 @@ function doPost(e) {
     if (!secret || body.secret !== secret) return json_({ ok: false, error: 'unauthorised' });
     if (body.action === 'paymentConfirmation') return json_(paymentConfirmation_(body));
     if (body.action === 'adminEmail') return json_(adminEmail_(body));
+    if (body.action === 'issueAgreement') return json_(issueAgreement_(body));
+    if (body.action === 'checkSmartCard') return json_(checkSmartCard_(body));
+    if (body.action === 'uploadSignature') return json_(uploadSignature_(body));
+    if (body.action === 'getSignatures') return json_(getSignatures_(body));
     return json_({ ok: false, error: 'unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
@@ -57,7 +61,8 @@ function paymentConfirmation_(body) {
     var rows = [
       ['Coworking ID', rec.id],
       ['Company', rec.company],
-      ['Seats', rec.seats],
+      ['District', rec.district || 'Chennai'],
+      ['Seats', rec.seats + (rec.seatNos && rec.seatNos.length ? ' (' + rec.seatNos.join(', ') + ')' : '')],
       ['Period', fmtDate_(rec.startDate) + ' to ' + fmtDate_(rec.endDate)],
       ['Amount paid', '₹' + p.amount + (p.mode ? ' (' + p.mode + (p.reference ? ', Ref: ' + p.reference : '') + ')' : '')],
       ['Verified on', p.verifiedOn]
@@ -88,20 +93,10 @@ function paymentConfirmation_(body) {
  * Optional Script Property ADMIN_EMAILS (comma-separated) limits it to those admin accounts.
  */
 function adminEmail_(body) {
+  var admin = verifyAdmin_(body);
+  if (!admin.ok) return admin;
   var props = PropertiesService.getScriptProperties();
-  var apiKey = props.getProperty('FIREBASE_API_KEY');
-  if (!apiKey) return { ok: false, error: 'FIREBASE_API_KEY script property is not set' };
-  if (!body.idToken) return { ok: false, error: 'not signed in' };
-
-  var res = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + apiKey, {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    payload: JSON.stringify({ idToken: body.idToken })
-  });
-  if (res.getResponseCode() !== 200) return { ok: false, error: 'sign-in could not be verified' };
-  var user = (JSON.parse(res.getContentText()).users || [])[0];
-  if (!user || !user.email) return { ok: false, error: 'sign-in could not be verified' };
-  var allowed = (props.getProperty('ADMIN_EMAILS') || '').toLowerCase().split(',').map(function (x) { return x.trim(); }).filter(Boolean);
-  if (allowed.length && allowed.indexOf(String(user.email).toLowerCase()) < 0) return { ok: false, error: 'this admin account is not allowed to send' };
+  var user = admin.user;
 
   var to = String(body.to || '').trim();
   if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(to)) return { ok: false, error: 'invalid recipient address' };
@@ -121,13 +116,13 @@ function adminEmail_(body) {
   return { ok: true, sentBy: user.email };
 }
 
-function sendPlain_(to, subject, text) {
+function sendPlain_(to, subject, text, attachments) {
   // The app's templates already end with "Best regards, StartupTN Team"; the signature block replaces it.
   var cleaned = text.replace(/\s*(best regards|regards|thanks)[,!]?\s*\n\s*startuptn team\s*$/i, '').replace(/\s+$/, '');
   var htmlBody = esc_(cleaned).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>').replace(/\n/g, '<br>');
   var html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#1f2937;line-height:1.5;max-width:620px">' +
     '<div>' + htmlBody + '</div><p style="margin-top:14px">Best regards,</p>' + signatureHtml_() + '</div>';
-  MailApp.sendEmail({ to: to, subject: subject, body: cleaned + '\n\nBest regards,\nStartupTN Team', htmlBody: html, name: SENDER_NAME });
+  MailApp.sendEmail({ to: to, subject: subject, body: cleaned + '\n\nBest regards,\nStartupTN Team', htmlBody: html, name: SENDER_NAME, attachments: attachments || [] });
 }
 
 /* ---------------- 2. daily renewal reminders ---------------- */
@@ -313,5 +308,321 @@ function testFirestore() {
     if (rows[0]) console.log('First record: ' + rows[0].id + ' (' + rows[0].company + ')');
   } catch (err) {
     console.log('FAILED: ' + err);
+  }
+}
+
+
+/* ---------------- admin sign-in check (shared) ---------------- */
+
+function verifyAdmin_(body) {
+  var props = PropertiesService.getScriptProperties();
+  var apiKey = props.getProperty('FIREBASE_API_KEY');
+  if (!apiKey) return { ok: false, error: 'FIREBASE_API_KEY script property is not set' };
+  if (!body.idToken) return { ok: false, error: 'not signed in' };
+  var res = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + apiKey, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    payload: JSON.stringify({ idToken: body.idToken })
+  });
+  if (res.getResponseCode() !== 200) return { ok: false, error: 'sign-in could not be verified' };
+  var user = (JSON.parse(res.getContentText()).users || [])[0];
+  if (!user || !user.email) return { ok: false, error: 'sign-in could not be verified' };
+  var allowed = (props.getProperty('ADMIN_EMAILS') || '').toLowerCase().split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+  if (allowed.length && allowed.indexOf(String(user.email).toLowerCase()) < 0) return { ok: false, error: 'this admin account is not allowed' };
+  return { ok: true, user: user };
+}
+
+/* ---------------- 3. agreements (PDF from Google Doc templates) ----------------
+ * Script Properties used: AGREEMENTS_FOLDER_ID, TEMPLATE_SHORT_ID, TEMPLATE_LONG_ID  (run setupAgreementTemplates once)
+ * The app sends the reviewed field values; this function refuses long agreements unless the security deposit is verified.
+ */
+
+var AGREEMENT_DEFAULTS = {
+  LESSOR_NAME: 'Dr. Bhaskaran E',
+  LESSOR_DESIGNATION: 'Joint Director',
+  WORK_HOURS: 'from 9:00 am to 6:00 pm',   // CONFIRM: clause 22 (Access)
+  NOTICE_PERIOD: '30 days'                  // CONFIRM: clause 27 (Termination notice)
+};
+/** Financial year label (April-March) of a date: 15 Nov 2026 -> "2026-27", 10 Feb 2027 -> "2026-27". */
+function financialYear_(d) {
+  var y = d.getFullYear(), start = d.getMonth() >= 3 ? y : y - 1;
+  return start + '-' + String(start + 1).slice(-2);
+}
+
+var REGISTER_HEADERS = ['Agreement No.', 'Type', 'Agreement date', 'Generated on', 'Coworking ID', 'Company', 'District', 'Seat no(s)', 'Seats',
+  'Start date', 'End date', 'Term', 'Amount (Rs., incl. GST) *', 'Security deposit (Rs.)', 'Signature & seal placed', 'Emailed to company', 'Issued by', 'PDF'];
+
+/** Adds one row per generated agreement to the "StartupTN Agreement Register" sheet (created on first use). */
+function appendRegister_(v, type, rec, pdfFile, signed, by, emailRequested) {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('AGREEMENT_REGISTER_ID'), ss;
+  if (id) ss = SpreadsheetApp.openById(id);
+  else {
+    ss = SpreadsheetApp.create('StartupTN Agreement Register');
+    DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFolderById(props.getProperty('AGREEMENTS_FOLDER_ID')));
+    var h = ss.getSheets()[0]; h.setName('Register');
+    h.getRange(1, 1, 1, REGISTER_HEADERS.length).setValues([REGISTER_HEADERS]).setFontWeight('bold').setBackground('#DBEAFE');
+    h.setFrozenRows(1);
+    h.getRange(1, 21).setValue('* short-term: total charges; sub-lease: monthly rent incl. GST');
+    props.setProperty('AGREEMENT_REGISTER_ID', ss.getId());
+  }
+  ss.getSheets()[0].appendRow([
+    v.AGREEMENT_NO, type === 'long' ? 'Sub-lease' : 'Short-term', v.AGREEMENT_DATE || '', Utilities.formatDate(new Date(), TZ, 'dd MMM yyyy HH:mm'),
+    rec.id, v.COMPANY || rec.company, rec.district || 'Chennai', v.SEAT_NOS, v.SEAT_COUNT, v.START_DATE, v.END_DATE, v.DURATION || v.TERM_MONTHS,
+    type === 'long' ? v.MONTHLY_TOTAL : v.TOTAL, type === 'long' ? v.DEPOSIT_AMOUNT : '', signed ? 'Yes' : 'No', emailRequested ? 'Yes' : 'No', by, pdfFile.getUrl()
+  ]);
+}
+
+var AGREEMENT_PREFIX = { short: 'STN/CW-ST', long: 'STN/CW-SL' };
+var ORDINALS = ['th', 'st', 'nd', 'rd'];
+
+function issueAgreement_(body) {
+  var admin = verifyAdmin_(body);
+  if (!admin.ok) return admin;
+  var props = PropertiesService.getScriptProperties();
+  var type = body.type === 'long' ? 'long' : 'short';
+  var tplId = props.getProperty(type === 'long' ? 'TEMPLATE_LONG_ID' : 'TEMPLATE_SHORT_ID');
+  var folderId = props.getProperty('AGREEMENTS_FOLDER_ID');
+  if (!tplId || !folderId) return { ok: false, error: 'Agreement templates are not set up. Run setupAgreementTemplates() once in Apps Script.' };
+
+  var rec = getDoc_('coworking', body.firebaseId);
+  if (!rec) return { ok: false, error: 'booking not found' };
+  if (rec.status !== 'approved') return { ok: false, error: 'the booking is not active' };
+  if ((rec.district || 'Chennai') !== 'Chennai') return { ok: false, error: 'agreement templates exist for Chennai only' };
+  if (type === 'long' && !(rec.deposit && rec.deposit.status === 'verified')) return { ok: false, error: 'security deposit is not verified yet' };
+
+  var f = body.fields || {};
+  var issued = f.AGREEMENT_DATE ? new Date(f.AGREEMENT_DATE + 'T00:00:00') : new Date();
+  var day = issued.getDate();
+  var suffix = (day % 100 >= 11 && day % 100 <= 13) ? 'th' : (ORDINALS[day % 10] || 'th');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  var copy, pdfFile, agreementNo;
+  try {
+    var yr = financialYear_(issued);   // financial year April-March, e.g. 2026-27
+    var key = 'agr:' + type + ':' + yr;
+    var n = parseInt(props.getProperty(key) || '0', 10) + 1;
+    agreementNo = AGREEMENT_PREFIX[type] + '/' + yr + '/' + ('000' + n).slice(-3);
+
+    var values = {};
+    Object.keys(AGREEMENT_DEFAULTS).forEach(function (k) { values[k] = AGREEMENT_DEFAULTS[k]; });
+    Object.keys(f).forEach(function (k) { values[k] = String(f[k] == null ? '' : f[k]); });
+    values.AGREEMENT_NO = agreementNo;
+    values.DAY = day + suffix;
+    values.MONTH = Utilities.formatDate(issued, TZ, 'MMMM');
+    values.YEAR = Utilities.formatDate(issued, TZ, 'yyyy');
+
+    var folder = DriveApp.getFolderById(folderId);
+    var title = 'Agreement - ' + (values.COMPANY || rec.company) + ' - ' + rec.id + ' - ' + agreementNo.replace(/\//g, '-');
+    copy = DriveApp.getFileById(tplId).makeCopy(title, folder);
+    var doc = DocumentApp.openById(copy.getId());
+    var parts = [doc.getBody(), doc.getHeader(), doc.getFooter()];
+    Object.keys(values).forEach(function (k) {
+      var pattern = '\\{\\{' + k + '\\}\\}';
+      var rep = values[k].replace(/\$/g, '');
+      parts.forEach(function (p) { if (p) p.replaceText(pattern, rep); });
+    });
+    var sig = body.useSignatures ? loadSignatureBlobs_(rec.id) : {};
+    placeImage_(doc.getBody(), 'LESSEE_SIGNATURE', sig.signature, 130, 50);
+    placeImage_(doc.getBody(), 'LESSEE_SEAL', sig.seal, 90, 90);
+    var left = doc.getBody().getText().match(/\{\{[A-Z_]+\}\}/g);
+    if (left && left.length) {
+      doc.saveAndClose(); copy.setTrashed(true); copy = null;
+      return { ok: false, error: 'Template fields left empty: ' + left.filter(function (x, i) { return left.indexOf(x) === i; }).join(', ') };
+    }
+    doc.saveAndClose();
+    pdfFile = folder.createFile(copy.getAs('application/pdf')).setName(title + '.pdf');
+    copy.setTrashed(true); copy = null;
+    props.setProperty(key, String(n));
+    try { appendRegister_(values, type, rec, pdfFile, !!(body.useSignatures && sig.signature && sig.seal), admin.user.email, !!(body.email && body.email.to)); } catch (regErr) { Logger.log('register: ' + regErr); }
+  } catch (err) {
+    if (copy) { try { copy.setTrashed(true); } catch (e2) {} }
+    return { ok: false, error: String(err && err.message || err) };
+  } finally { lock.releaseLock(); }
+
+  var emailed = false, emailError = '';
+  if (body.email && body.email.to) {
+    try {
+      var to = String(body.email.to).trim();
+      if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(to)) throw new Error('invalid recipient address');
+      sendPlain_(to, String(body.email.subject || 'Agreement - StartupTN').slice(0, 250),
+        String(body.email.body || '').replace(/\{\{AGREEMENT_NO\}\}/g, agreementNo), [pdfFile.getBlob()]);
+      emailed = true;
+    } catch (err) { emailError = String(err && err.message || err); }
+  }
+  return { ok: true, agreementNo: agreementNo, fileId: pdfFile.getId(), pdfUrl: pdfFile.getUrl(), emailed: emailed, emailError: emailError, issuedBy: admin.user.email };
+}
+
+/**
+ * Run ONCE from the editor after uploading the two .docx templates to your Drive folder.
+ * 1. Create a Drive folder (e.g. "StartupTN Agreements") and upload Short_Term_Agreement_TEMPLATE.docx and Sub_Lease_Agreement_TEMPLATE.docx into it.
+ * 2. Put the folder's ID (the last part of its URL) in Script Property AGREEMENTS_FOLDER_ID.
+ * 3. Run this function. It converts the two files into editable Google Docs and stores their IDs.
+ * (Manual alternative: open each .docx -> File -> Save as Google Docs -> put the new Doc IDs in TEMPLATE_SHORT_ID / TEMPLATE_LONG_ID.)
+ */
+function setupAgreementTemplates() {
+  var props = PropertiesService.getScriptProperties();
+  var folderId = props.getProperty('AGREEMENTS_FOLDER_ID');
+  if (!folderId) throw new Error('Set Script Property AGREEMENTS_FOLDER_ID first');
+  var folder = DriveApp.getFolderById(folderId);
+  [['Short_Term_Agreement_TEMPLATE', 'TEMPLATE_SHORT_ID'], ['Sub_Lease_Agreement_TEMPLATE', 'TEMPLATE_LONG_ID']].forEach(function (p) {
+    var it = folder.getFilesByName(p[0] + '.docx');
+    if (!it.hasNext()) throw new Error(p[0] + '.docx not found in the folder');
+    var src = it.next();
+    var res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + src.getId() + '/copy?supportsAllDrives=true', {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+      payload: JSON.stringify({ name: p[0] + ' (Google Doc)', mimeType: 'application/vnd.google-apps.document', parents: [folderId] })
+    });
+    if (res.getResponseCode() >= 300) throw new Error('Conversion failed for ' + p[0] + ': ' + res.getContentText().slice(0, 300));
+    var id = JSON.parse(res.getContentText()).id;
+    props.setProperty(p[1], id);
+    Logger.log(p[1] + ' = ' + id);
+  });
+  Logger.log('Done. Templates are ready.');
+}
+
+/** Optional check: run from the editor to see which template placeholders exist. */
+function testAgreementTemplates() {
+  var props = PropertiesService.getScriptProperties();
+  ['TEMPLATE_SHORT_ID', 'TEMPLATE_LONG_ID'].forEach(function (k) {
+    var doc = DocumentApp.openById(props.getProperty(k));
+    var m = doc.getBody().getText().match(/\{\{[A-Z_]+\}\}/g) || [];
+    Logger.log(k + ': ' + m.filter(function (x, i) { return m.indexOf(x) === i; }).join(' '));
+  });
+}
+
+
+/* ---------------- 4. Smart Card validation ----------------
+ * Data: a Google Sheet (columns: Sl.no | Company Name / Name | District | Profile Type | SmartCard Number), Script Property SMARTCARD_SHEET_ID.
+ * Create it once with importSmartCards() (reads smartcards.csv from the agreements folder); later just paste new rows into the Sheet.
+ * Public action: returns only a verdict, never the registered name.
+ */
+var NAME_NOISE = { pvt: 1, private: 1, ltd: 1, limited: 1, llp: 1, opc: 1, inc: 1, incorporated: 1, co: 1, company: 1, corp: 1, corporation: 1, the: 1, and: 1 };
+function normName_(s) {
+  var t = String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(function (w) { return w && !NAME_NOISE[w]; });
+  return t.join('');
+}
+function levenshtein_(a, b) {
+  var m = a.length, n = b.length, prev = [], cur = [], i, j;
+  for (j = 0; j <= n; j++) prev[j] = j;
+  for (i = 1; i <= m; i++) {
+    cur[0] = i;
+    for (j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1));
+    var tmp = prev; prev = cur; cur = tmp;
+  }
+  return prev[n];
+}
+function nameScore_(a, b) {
+  var x = normName_(a), y = normName_(b);
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  var longer = x.length >= y.length ? x : y, shorter = x.length >= y.length ? y : x;
+  var score = 1 - levenshtein_(x, y) / longer.length;
+  if (shorter.length >= 5 && longer.indexOf(shorter) >= 0) score = Math.max(score, 0.9);
+  return score;
+}
+
+var SMARTCARD_MATCH = 0.8;
+
+function checkSmartCard_(body) {
+  var card = String(body.card || '').trim().toUpperCase().replace(/\s+/g, '');
+  var name = String(body.name || '').trim();
+  if (!/^STN\d{4,7}$/.test(card)) return { ok: true, status: 'notfound', reason: 'format' };
+  if (!name) return { ok: false, error: 'company name missing' };
+  var id = PropertiesService.getScriptProperties().getProperty('SMARTCARD_SHEET_ID');
+  if (!id) return { ok: false, error: 'SMARTCARD_SHEET_ID script property is not set' };
+  var sh = SpreadsheetApp.openById(id).getSheets()[0];
+  var last = sh.getLastRow();
+  if (last < 2) return { ok: false, error: 'smart card sheet is empty' };
+  var hit = sh.getRange(2, 5, last - 1, 1).createTextFinder(card).matchEntireCell(true).findNext();
+  if (!hit) return { ok: true, status: 'notfound' };
+  var registered = String(sh.getRange(hit.getRow(), 2).getValue());
+  var score = nameScore_(name, registered);
+  return { ok: true, status: score >= SMARTCARD_MATCH ? 'verified' : 'mismatch', score: Math.round(score * 100) };
+}
+
+/** Run once: builds the Smart Card Sheet from smartcards.csv (in the agreements Drive folder). */
+function importSmartCards() {
+  var props = PropertiesService.getScriptProperties();
+  var folder = DriveApp.getFolderById(props.getProperty('AGREEMENTS_FOLDER_ID'));
+  var it = folder.getFilesByName('smartcards.csv');
+  if (!it.hasNext()) throw new Error('smartcards.csv not found in the agreements folder');
+  var rows = Utilities.parseCsv(it.next().getBlob().getDataAsString('UTF-8'));
+  var ss = SpreadsheetApp.create('StartupTN Smart Cards');
+  var sh = ss.getSheets()[0];
+  sh.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
+  sh.getRange(1, 5, rows.length, 1).setNumberFormat('@');
+  DriveApp.getFileById(ss.getId()).moveTo(folder);
+  props.setProperty('SMARTCARD_SHEET_ID', ss.getId());
+  Logger.log('Imported ' + (rows.length - 1) + ' smart cards. SMARTCARD_SHEET_ID = ' + ss.getId());
+}
+
+/** Optional test from the editor. */
+function testSmartCard() {
+  Logger.log(JSON.stringify(checkSmartCard_({ card: 'STN14637', name: 'Ilango Veni Global' })));
+  Logger.log(JSON.stringify(checkSmartCard_({ card: 'STN14637', name: 'Some Other Company' })));
+}
+
+/* ---------------- 5. Lessee signature & seal uploads ---------------- */
+
+function sigFolder_() {
+  var parent = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('AGREEMENTS_FOLDER_ID'));
+  var it = parent.getFoldersByName('Signatures');
+  return it.hasNext() ? it.next() : parent.createFolder('Signatures');
+}
+
+function uploadSignature_(body) {
+  var kind = body.kind === 'seal' ? 'seal' : (body.kind === 'signature' ? 'signature' : '');
+  if (!kind) return { ok: false, error: 'invalid kind' };
+  var m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.dataUrl || ''));
+  if (!m) return { ok: false, error: 'please upload a PNG or JPG image' };
+  var bytes = Utilities.base64Decode(m[2]);
+  if (bytes.length > 700 * 1024) return { ok: false, error: 'image is too large' };
+  var rec = getDoc_('coworking', body.firebaseId);
+  if (!rec || rec.id !== body.id || rec.status !== 'approved') return { ok: false, error: 'booking not found or not active' };
+  var folder = sigFolder_();
+  var name = rec.id + '__' + kind;
+  var old = folder.getFilesByName(name);
+  while (old.hasNext()) old.next().setTrashed(true);
+  folder.createFile(Utilities.newBlob(bytes, 'image/' + m[1], name));
+  return { ok: true };
+}
+
+function loadSignatureBlobs_(id) {
+  var folder = sigFolder_(), out = {};
+  ['signature', 'seal'].forEach(function (k) {
+    var it = folder.getFilesByName(id + '__' + k);
+    if (it.hasNext()) out[k] = it.next().getBlob();
+  });
+  return out;
+}
+
+function getSignatures_(body) {
+  var admin = verifyAdmin_(body);
+  if (!admin.ok) return admin;
+  var rec = getDoc_('coworking', body.firebaseId);
+  if (!rec) return { ok: false, error: 'booking not found' };
+  var b = loadSignatureBlobs_(rec.id), out = { ok: true };
+  ['signature', 'seal'].forEach(function (k) {
+    out[k] = b[k] ? 'data:' + b[k].getContentType() + ';base64,' + Utilities.base64Encode(b[k].getBytes()) : null;
+  });
+  return out;
+}
+
+/** Replaces {{TOKEN}} in the document by the image (scaled to fit maxW x maxH points), or by nothing when there is no image. */
+function placeImage_(body, token, blob, maxW, maxH) {
+  var pattern = '\\{\\{' + token + '\\}\\}';
+  var r = body.findText(pattern);
+  while (r) {
+    var t = r.getElement().asText();
+    t.deleteText(r.getStartOffset(), r.getEndOffsetInclusive());
+    if (blob) {
+      var p = t.getParent().asParagraph();
+      var img = p.insertInlineImage(p.getChildIndex(t) + 1, blob);
+      var w = img.getWidth(), h = img.getHeight(), k = Math.min(maxW / w, maxH / h, 1);
+      img.setWidth(Math.round(w * k)).setHeight(Math.round(h * k));
+    }
+    r = body.findText(pattern);
   }
 }
