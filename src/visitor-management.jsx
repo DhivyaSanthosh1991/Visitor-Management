@@ -43,6 +43,7 @@ const VisitorManagementSystem = () => {
   const [loginData, setLoginData] = useState({ user: '', pass: '' });
   const [emailModal, setEmailModal] = useState(null);
   const [verifyModal, setVerifyModal] = useState(null);
+  const [swapModal, setSwapModal] = useState(null);
   const [emailSending, setEmailSending] = useState(false);
   const [seatModal, setSeatModal] = useState(null);       // seat allocation dialog (approve / renewal / change)
   const [initSeatModal, setInitSeatModal] = useState(false); // one-time seat numbers for existing companies
@@ -861,6 +862,37 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     }
   };
   
+  // ---- Hall swap (admin / hub manager) ----
+  const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? (+m[1]) * 60 + (+m[2]) : null; };
+  // Approved bookings of another hall-slot that overlap this booking's date and time
+  const hallClashes = (b, hallId) => bookings.filter(x => x.firebaseId !== b.firebaseId && x.hallId === hallId && x.date === b.date && x.status === 'approved' &&
+    (toMin(x.start) === null || toMin(b.start) === null || (toMin(x.start) < toMin(b.end) && toMin(b.start) < toMin(x.end))));
+  const swapChoices = (b) => halls.filter(h => h.id !== b.hallId && (!hubOf || hallDistrict(h) === hubOf));
+  const openSwap = (b) => {
+    const cur = halls.find(h => h.id === b.hallId);
+    setSwapModal({ b, hub: hubOf || (cur ? hallDistrict(cur) : normDistrict(b.district) || DISTRICTS[0]), toId: '', why: '', notify: true });
+  };
+  const confirmSwap = async () => {
+    const { b, toId, why, notify } = swapModal;
+    const to = halls.find(h => h.id === toId);
+    if (!to) { alert('Please choose the new hall.'); return; }
+    if (hubOf && hallDistrict(to) !== hubOf) { alert('You can swap only within your own hub.'); return; }
+    const clash = hallClashes(b, toId);
+    if (clash.length && !confirm(`${hallLabel(to)} already has an approved booking at this time (${clash.map(x => `${x.id} ${x.start}-${x.end}`).join(', ')}).\n\nSwap anyway?`)) return;
+    try {
+      const from = { hallId: b.hallId, hallName: b.hallName, district: b.district || '' };
+      const entry = { on: new Date().toLocaleString(), by: (auth.currentUser && auth.currentUser.email) || 'admin', fromHallId: from.hallId, fromHall: from.hallName, toHallId: to.id, toHall: hallLabel(to), reason: why.trim() };
+      const updated = { ...b, hallId: to.id, hallName: hallLabel(to), district: hallDistrict(to), swaps: [...(b.swaps || []), entry] };
+      await updateBookingFirebase(b.firebaseId, updated);
+      setBookings(prev => prev.map(x => x.firebaseId === b.firebaseId ? updated : x));
+      setSwapModal(null);
+      if (notify && b.email) {
+        sendEmail(b.email, `Hall changed for your booking - ${b.id}`,
+          `Dear ${b.organizerName},\n\nAs discussed, the hall for your booking has been changed.\n\nBooking ID: ${b.id}\n\nPrevious hall: ${from.hallName}\nNew hall: ${hallLabel(to)}\nDate: ${b.date}\nTime: ${b.start} - ${b.end}\n${why.trim() ? `\nReason: ${why.trim()}\n` : ''}\nAll other details of your booking remain the same.\n\nBest regards,\nStartupTN Team`);
+      }
+    } catch (e) { console.error(e); alert('Could not swap the hall. Please try again.'); }
+  };
+
   // Persist a coworking record and refresh local state
   const saveCowork = async (updated) => {
     await updateCoworkingFirebase(updated.firebaseId, updated);
@@ -1389,6 +1421,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             {b.address && <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><strong>Address:</strong> {b.address}</p>}
             <p style={{ color: '#1f2937', margin: '0.5rem 0' }}><strong>Purpose:</strong> {b.purpose}</p>
             <p style={{ color: '#6b7280', fontSize: '0.9rem' }}>Attendees: {b.attendees}{b.req && ` | Requirements: ${b.req}`}</p>
+            {(b.swaps || []).length > 0 && <p style={{ color: '#92600a', fontSize: '0.85rem', margin: '0.25rem 0' }}>⇄ {b.swaps.map(w => `${w.fromHall} → ${w.toHall} (${w.on}${w.reason ? ', ' + w.reason : ''})`).join('; ')}</p>}
             {b.msg && <p style={{ color: '#2B4C7E', fontWeight: '600', marginTop: '0.5rem', padding: '0.5rem', background: '#ffffff', borderRadius: '4px' }}><strong>Admin:</strong> {b.msg}</p>}
           </div>
           <span style={{ padding: '0.5rem 1rem', borderRadius: '12px', fontSize: '0.9rem', fontWeight: '600', height: 'fit-content', background: b.status === 'approved' ? 'rgba(13, 140, 79, 0.1)' : b.status === 'rejected' ? 'rgba(220, 38, 38, 0.1)' : 'rgba(245, 166, 35, 0.1)', color: b.status === 'approved' ? '#059669' : b.status === 'rejected' ? '#dc2626' : '#F5A623' }}>
@@ -1400,6 +1433,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <button onClick={() => { const m = prompt('Approval message (optional):'); if (m !== null) updateBooking(b.id, 'approved', m); }} style={{ flex: 1, padding: '0.75rem', background: 'rgba(13, 140, 79, 0.1)', color: '#059669', border: '2px solid #059669', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}><CheckCircle size={18} style={{ verticalAlign: 'middle' }} /> Approve</button>
             <button onClick={() => { const m = prompt('Rejection reason:'); if (m) updateBooking(b.id, 'rejected', m); }} style={{ flex: 1, padding: '0.75rem', background: 'rgba(220, 38, 38, 0.1)', color: '#dc2626', border: '2px solid #dc2626', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}><XCircle size={18} style={{ verticalAlign: 'middle' }} /> Reject</button>
           </>}
+          {b.status !== 'rejected' && <button onClick={() => openSwap(b)} title="Swap to another hall" style={{ padding: '0.75rem 1rem', background: 'rgba(245, 166, 35, 0.12)', color: '#92600a', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>⇄ Swap hall</button>}
           <button onClick={() => { setEditB(b); setTab('edit-b'); }} style={{ padding: '0.75rem 1rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '6px', cursor: 'pointer' }}><Edit2 size={18} /></button>
           <button onClick={async () => { 
   if (confirm('Delete this booking?')) {
@@ -3717,6 +3751,44 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               <div style={{ display: 'flex', gap: '1rem', marginTop: '1.25rem' }}>
                 <button disabled={!ready} onClick={applyInitialSeats} style={{ ...btn, flex: 1, opacity: ready ? 1 : 0.5 }}>Apply to {ready} company row(s)</button>
                 <button onClick={() => setInitSeatModal(false)} style={{ ...btn, flex: 1, background: '#e5e7eb', color: '#1f2937' }}>Close</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {swapModal && (() => {
+        const { b: sb, toId, why, notify } = swapModal;
+        const choices = swapChoices(sb);
+        const hubsList = hubOf ? [hubOf] : DISTRICTS.filter(d => choices.some(h => hallDistrict(h) === d));
+        const list = choices.filter(h => hallDistrict(h) === swapModal.hub);
+        const clash = toId ? hallClashes(sb, toId) : [];
+        const lab = { display: 'block', margin: '0.75rem 0 0.25rem', color: '#6b7280', fontSize: '0.85rem' };
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
+            <div style={{ background: 'white', borderRadius: '12px', padding: '1.5rem', maxWidth: '520px', width: '100%', maxHeight: '90vh', overflow: 'auto' }}>
+              <h3 style={{ margin: '0 0 0.25rem', color: '#2B4C7E' }}>Swap hall — {sb.id}</h3>
+              <p style={{ margin: '0 0 0.5rem', color: '#6b7280', fontSize: '0.9rem' }}>{sb.organization} · {sb.date} · {sb.start} - {sb.end}<br />Current hall: <strong>{sb.hallName}</strong></p>
+              {!hubOf && <><label style={lab}>Hub</label>
+                <select value={swapModal.hub} onChange={e => setSwapModal({ ...swapModal, hub: e.target.value, toId: '' })} style={inp}>
+                  {hubsList.map(d => <option key={d} value={d}>{d}</option>)}
+                </select></>}
+              <label style={lab}>New hall</label>
+              <select value={toId} onChange={e => setSwapModal({ ...swapModal, toId: e.target.value })} style={inp}>
+                <option value="">Select hall</option>
+                {list.map(h => <option key={h.id} value={h.id}>{hallLabel(h)}{h.avail !== 'available' ? ' (marked unavailable)' : ''}</option>)}
+              </select>
+              {toId && (clash.length > 0
+                ? <div style={{ marginTop: '0.6rem', padding: '0.6rem', background: 'rgba(245,166,35,0.12)', border: '1px solid #F5A623', borderRadius: '8px', color: '#92600a', fontSize: '0.88rem' }}>Already booked at this time: {clash.map(x => `${x.id} (${x.start}-${x.end})`).join(', ')}</div>
+                : <div style={{ marginTop: '0.6rem', color: '#059669', fontSize: '0.88rem' }}>No approved booking clashes at this time.</div>)}
+              <label style={lab}>Reason (optional)</label>
+              <input type="text" value={why} onChange={e => setSwapModal({ ...swapModal, why: e.target.value })} placeholder="e.g. Hall not available, agreed with organizer" style={inp} />
+              <label style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginTop: '0.9rem', color: '#1f2937', fontSize: '0.9rem' }}>
+                <input type="checkbox" checked={notify} onChange={e => setSwapModal({ ...swapModal, notify: e.target.checked })} /> Show an email to the organizer for checking before sending
+              </label>
+              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.25rem' }}>
+                <button onClick={confirmSwap} style={{ flex: 1, padding: '0.7rem', background: 'rgba(45,74,124,0.1)', color: '#2B4C7E', border: '2px solid #2B4C7E', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Swap hall</button>
+                <button onClick={() => setSwapModal(null)} style={{ flex: 1, padding: '0.7rem', background: '#e5e7eb', color: '#1f2937', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Cancel</button>
               </div>
             </div>
           </div>
