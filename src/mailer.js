@@ -63,6 +63,24 @@ export const issueAgreement = async ({ firebaseId, type, fields, email, useSigna
   }
 };
 
+// Joint Director's DSC-signed PDF: saved in Drive and emailed to the company. Admin only.
+export const sendSignedAgreement = async ({ firebaseId, agreementNo, pdfBase64, email, allowUnsigned }) => {
+  if (!mailEnabled) return { ok: false, error: 'not configured' };
+  try {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, error: 'please sign in again' };
+    const idToken = await user.getIdToken();
+    const res = await fetch(URL_, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ secret: SECRET, action: 'sendSignedAgreement', idToken, firebaseId, agreementNo, pdfBase64, email: email || null, allowUnsigned: !!allowUnsigned }),
+    });
+    const data = await res.json();
+    return data && data.ok ? data : { ok: false, code: data && data.code, error: (data && data.error) || 'unknown error' };
+  } catch (err) {
+    return { ok: false, error: err.message || 'network error' };
+  }
+};
+
 // Smart Card number vs company name (verdict only, checked on the server against the StartupTN Smart Card list)
 export const checkSmartCard = async ({ card, name }) => {
   if (!mailEnabled) return { ok: false, error: 'not configured' };

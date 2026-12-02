@@ -6,7 +6,7 @@ import { auth } from './firebase';
 import CoworkPortal from './CoworkPortal';
 import CoworkMembersAdmin from './CoworkMembersAdmin';
 import SeatPlan from './SeatPlan';
-import { mailEnabled, sendPaymentConfirmation, sendAdminEmail, issueAgreement, checkSmartCard, getSignatures } from './mailer';
+import { mailEnabled, sendPaymentConfirmation, sendAdminEmail, issueAgreement, sendSignedAgreement, checkSmartCard, getSignatures } from './mailer';
 import {
   daysUntil, formatDate, needsReminder, applyRenewal, statusMeta, isActive, isPaid, needsApproval,
   companyKey, monthKeyOf, monthLabel, latestActivity, hallDateInfo, RENEWAL_WINDOW_DAYS,
@@ -1106,11 +1106,33 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       premises: hubInfo(districtOf(c)).address, building: hubInfo(districtOf(c)).building,
       charges: round2(paid / (1 + AGREEMENT.GST_PCT / 100)),
       concession: smartCardOk(c), rate: ratePerSeat(c), sig: null, useSig: true,
-      emailOn: true, busy: false,
+      emailOn: false, busy: false,
       subject: `${type === 'long' ? 'Co-working Space Sub-Lease Agreement' : 'Short-Term Co-working Space Usage Agreement'} - ${c.company} (${c.id})`,
       body: `Dear ${c.name},\n\nPlease find attached your ${type === 'long' ? 'Co-working Space Sub-Lease Agreement (with Schedules A and B)' : 'Short-Term Co-working Space Usage Agreement'}, Agreement No. {{AGREEMENT_NO}}, for the period ${formatDate(c.startDate)} to ${formatDate(c.endDate)} (seat no(s): ${seatsOf(c).join(', ')}).\n\nKindly print it, sign it with your company seal on the signature page, and return a signed copy to the StartupTN team.\n\nBest regards,\nStartupTN Team`
     });
     getSignatures(c.firebaseId).then(r => setAgrModal(prev => prev && prev.c.firebaseId === c.firebaseId ? { ...prev, sig: r.ok ? { signature: r.signature, seal: r.seal } : { error: r.error } } : prev));
+  };
+
+  // The Joint Director signs the PDF with the DSC; the admin uploads the signed copy here and it is e-mailed to the company
+  const sendSigned = async (c, a, file) => {
+    if (!file) return;
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') { alert('Please choose the signed PDF file.'); return; }
+    if (file.size > 12 * 1024 * 1024) { alert('The file is larger than 12 MB.'); return; }
+    const type = a.type === 'long' ? 'Co-working Space Sub-Lease Agreement' : 'Short-Term Co-working Space Usage Agreement';
+    const subject = `${type} (signed) - ${c.company} (${c.id})`;
+    const text = `Dear ${c.name},\n\nPlease find attached your ${type}, Agreement No. ${a.no}, signed by StartupTN.\n\nKindly sign and seal your copy and keep it for your records. If you have already uploaded your signature and seal, no further action is needed.\n\nBest regards,\nStartupTN Team`;
+    if (!confirm(`Send the signed agreement ${a.no} to ${c.email}?\n\nSubject: ${subject}\n\n${text}`)) return;
+    const pdfBase64 = await new Promise((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result).split(',')[1]); fr.onerror = reject; fr.readAsDataURL(file); });
+    let r = await sendSignedAgreement({ firebaseId: c.firebaseId, agreementNo: a.no, pdfBase64, email: { to: c.email, subject, body: text } });
+    if (!r.ok && r.code === 'not_signed') {
+      if (!confirm(`${r.error}\n\nSend it anyway?`)) return;
+      r = await sendSignedAgreement({ firebaseId: c.firebaseId, agreementNo: a.no, pdfBase64, email: { to: c.email, subject, body: text }, allowUnsigned: true });
+    }
+    if (!r.ok) { alert(`Could not send the signed agreement: ${r.error}`); return; }
+    try {
+      await saveCowork({ ...c, agreements: agreementsOf(c).map(x => x.no === a.no ? { ...x, dsc: r.digitallySigned ? 'signed' : 'unsigned-copy', signedPdfUrl: r.pdfUrl, signedFileId: r.fileId, signedOn: new Date().toISOString().slice(0, 10), emailed: !!r.emailed } : x) });
+    } catch (e) { console.error(e); }
+    alert(r.emailed ? `Signed agreement sent to ${c.email} and saved in Drive.` : `Saved in Drive, but the email could not be sent (${r.emailError || 'unknown'}). Open it from the booking card.`);
   };
 
   const agrNumbers = (m) => {
@@ -1157,7 +1179,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     if (!r.ok) { setAgrModal({ ...m, busy: false }); alert(`Agreement could not be generated: ${r.error}`); return; }
     try {
       const entry = { no: r.agreementNo, type: m.type, cycle: c.cycle || 1, startDate: c.startDate, endDate: c.endDate,
-        issuedOn: m.date, issuedBy: r.issuedBy || '', pdfUrl: r.pdfUrl, fileId: r.fileId, emailed: !!r.emailed };
+        issuedOn: m.date, issuedBy: r.issuedBy || '', pdfUrl: r.pdfUrl, fileId: r.fileId, emailed: !!r.emailed, dsc: r.emailed ? 'none' : 'pending' };
       await saveCowork({ ...c, agreements: [...agreementsOf(c), entry] });
     } catch (e) { console.error(e); alert(`Agreement ${r.agreementNo} was created in Drive (${r.pdfUrl}) but could not be linked to the booking. Please note the link.`); }
     setAgrModal(null);
@@ -1266,7 +1288,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               </p>;
             })()}
             {agreementsOf(c).map(a => (
-              <p key={a.no} style={{ color: '#2B4C7E', margin: '0.25rem 0', fontSize: '0.9rem' }}>📄 <strong>{a.no}</strong> ({a.type === 'long' ? 'Sub-lease' : 'Short-term'} · cycle {a.cycle}, issued {formatDate(a.issuedOn)}{a.emailed ? ', emailed' : ''}) — <a href={a.pdfUrl} target="_blank" rel="noreferrer">Open PDF</a></p>
+              <p key={a.no} style={{ color: '#2B4C7E', margin: '0.25rem 0', fontSize: '0.9rem' }}>📄 <strong>{a.no}</strong> ({a.type === 'long' ? 'Sub-lease' : 'Short-term'} · cycle {a.cycle}, issued {formatDate(a.issuedOn)}{a.emailed ? ', emailed' : ''}) — <a href={a.pdfUrl} target="_blank" rel="noreferrer">Open PDF</a>
+                {a.dsc === 'pending' && <> · <span style={{ color: '#b45309' }}>⏳ awaiting Joint Director's DSC signature</span> <label style={{ marginLeft: '0.5rem', padding: '0.25rem 0.7rem', background: 'rgba(147,197,253,0.25)', color: '#2B4C7E', border: '1px solid #93c5fd', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Upload signed PDF & send<input type="file" accept="application/pdf,.pdf" style={{ display: 'none' }} onChange={e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; sendSigned(c, a, f); }} /></label></>}
+                {(a.dsc === 'signed' || a.dsc === 'unsigned-copy') && <> · <span style={{ color: '#059669' }}>✔ {a.dsc === 'signed' ? 'DSC-signed copy' : 'copy'} sent {formatDate(a.signedOn)}</span> — <a href={a.signedPdfUrl} target="_blank" rel="noreferrer">Open signed PDF</a></>}
+              </p>
             ))}
             {c.status === 'exited' && (c.exitDate || c.exitedOn) && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Exit date:</strong> {c.exitDate ? formatDate(c.exitDate) : c.exitedOn}{c.exitNote ? ` — ${c.exitNote}` : ''}</p>}
             {c.reminderSentFor === c.endDate && c.reminderSentOn && <p style={{ color: '#6b7280', margin: '0.25rem 0', fontSize: '0.85rem' }}>📧 Renewal reminder sent {c.reminderSentOn}</p>}
@@ -2706,6 +2731,54 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <input type="text" value={editB.smartCard || ''} onChange={e => setEditB({...editB, smartCard: e.target.value})} style={inp} /></div>
       <div style={{ gridColumn: '1 / -1' }}><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Special Requirements</label>
         <textarea value={editB.req || ''} onChange={e => setEditB({...editB, req: e.target.value})} style={{ ...inp, minHeight: '80px' }} /></div>
+    </div>
+    <div style={{ display: 'flex', gap: '1rem' }}>
+      <button onClick={async () => { const bad = (d) => d && !/^(20\d\d|2100)-\d\d-\d\d$/.test(d); if (bad(editB.date)) { alert('Please enter the date with a 4-digit year, e.g. 2026.'); return; } try { await updateBookingFirebase(editB.firebaseId, editB); setBookings(bookings.map(x => x.firebaseId === editB.firebaseId ? editB : x)); setEditB(null); setTab('admin-b'); alert('Booking updated!'); } catch(e) { alert('Error updating booking!'); } }} style={{ ...btn, flex: 1 }}>Save Changes</button>
+      <button onClick={() => { setEditB(null); setTab('admin-b'); }} style={{ ...btn, flex: 1, background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>
+    </div>
+  </div>
+)}
+
+{tab === 'edit-c' && isAdmin && editC && (
+  <div style={card}>
+    <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginBottom: '1.5rem' }}>Edit Coworking Request — {editC.id}</h2>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Name</label>
+        <input type="text" value={editC.name} onChange={e => setEditC({...editC, name: e.target.value})} style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Company</label>
+        <input type="text" value={editC.company} onChange={e => setEditC({...editC, company: e.target.value})} style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Email</label>
+        <input type="email" value={editC.email} onChange={e => setEditC({...editC, email: e.target.value})} style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Phone</label>
+        <input type="tel" value={editC.fullPhone || editC.phone} onChange={e => setEditC({...editC, fullPhone: e.target.value})} style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Seats</label>
+        <input type="number" value={editC.seats} onChange={e => setEditC({...editC, seats: e.target.value})} style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>District</label>
+        <select value={districtOf(editC)} onChange={e => setEditC({...editC, district: e.target.value, seatNos: e.target.value === districtOf(editC) ? seatsOf(editC) : []})} style={inp}>
+          {hubChoices.map(d => <option key={d} value={d}>{d}</option>)}
+        </select></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Seat numbers</label>
+        <div style={{ ...inp, background: '#f9fafb', color: '#6b7280' }}>{seatsOf(editC).join(', ') || 'Not allocated'}</div>
+        <p style={{ margin: '0.25rem 0 0', fontSize: '0.75rem', color: '#6b7280' }}>Use "Allocate / Change seats" on the request card to change seats. Changing the district clears the seats.</p></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Start Date</label>
+        <input type="date" max="2100-12-31" value={editC.startDate} onChange={e => setEditC({...editC, startDate: e.target.value})} style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>End Date</label>
+        <input type="date" max="2100-12-31" value={editC.endDate || ''} min={editC.startDate} onChange={e => setEditC({...editC, endDate: e.target.value})} style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Status</label>
+        <select value={editC.status} onChange={e => setEditC({...editC, status: e.target.value})} style={inp}>
+          <option value="pending">Awaiting approval / payment</option>
+          <option value="approved">Active</option>
+          <option value="exited">Exited</option>
+          <option value="rejected">Rejected</option>
+        </select></div>
+      <div style={{ gridColumn: '1 / -1' }}><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Address</label>
+        <textarea value={editC.address || ''} onChange={e => setEditC({...editC, address: e.target.value})} style={{ ...inp, minHeight: '70px' }} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>GSTIN</label>
+        <input type="text" value={editC.gstin || ''} onChange={e => setEditC({...editC, gstin: e.target.value.toUpperCase()})} maxLength="15" style={inp} /></div>
+      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Smart Card Number</label>
+        <input type="text" value={editC.smartCard || ''} onChange={e => setEditC({...editC, smartCard: e.target.value})} style={inp} /></div>
+      <div style={{ gridColumn: '1 / -1' }}><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Purpose</label>
+        <textarea value={editC.purpose} onChange={e => setEditC({...editC, purpose: e.target.value})} style={{ ...inp, minHeight: '80px' }} /></div>
       <details style={{ gridColumn: '1 / -1', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.75rem 1rem', background: '#fafafa' }}>
         <summary style={{ cursor: 'pointer', color: '#2B4C7E', fontWeight: '600' }}>Payment, cycle & renewal history (advanced - use to correct mistakes)</summary>
         {(() => {
@@ -2769,54 +2842,6 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           </div>;
         })()}
       </details>
-    </div>
-    <div style={{ display: 'flex', gap: '1rem' }}>
-      <button onClick={async () => { const bad = (d) => d && !/^(20\d\d|2100)-\d\d-\d\d$/.test(d); if (bad(editB.date)) { alert('Please enter the date with a 4-digit year, e.g. 2026.'); return; } try { await updateBookingFirebase(editB.firebaseId, editB); setBookings(bookings.map(x => x.firebaseId === editB.firebaseId ? editB : x)); setEditB(null); setTab('admin-b'); alert('Booking updated!'); } catch(e) { alert('Error updating booking!'); } }} style={{ ...btn, flex: 1 }}>Save Changes</button>
-      <button onClick={() => { setEditB(null); setTab('admin-b'); }} style={{ ...btn, flex: 1, background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>
-    </div>
-  </div>
-)}
-
-{tab === 'edit-c' && isAdmin && editC && (
-  <div style={card}>
-    <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginBottom: '1.5rem' }}>Edit Coworking Request — {editC.id}</h2>
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Name</label>
-        <input type="text" value={editC.name} onChange={e => setEditC({...editC, name: e.target.value})} style={inp} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Company</label>
-        <input type="text" value={editC.company} onChange={e => setEditC({...editC, company: e.target.value})} style={inp} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Email</label>
-        <input type="email" value={editC.email} onChange={e => setEditC({...editC, email: e.target.value})} style={inp} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Phone</label>
-        <input type="tel" value={editC.fullPhone || editC.phone} onChange={e => setEditC({...editC, fullPhone: e.target.value})} style={inp} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Seats</label>
-        <input type="number" value={editC.seats} onChange={e => setEditC({...editC, seats: e.target.value})} style={inp} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>District</label>
-        <select value={districtOf(editC)} onChange={e => setEditC({...editC, district: e.target.value, seatNos: e.target.value === districtOf(editC) ? seatsOf(editC) : []})} style={inp}>
-          {hubChoices.map(d => <option key={d} value={d}>{d}</option>)}
-        </select></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Seat numbers</label>
-        <div style={{ ...inp, background: '#f9fafb', color: '#6b7280' }}>{seatsOf(editC).join(', ') || 'Not allocated'}</div>
-        <p style={{ margin: '0.25rem 0 0', fontSize: '0.75rem', color: '#6b7280' }}>Use "Allocate / Change seats" on the request card to change seats. Changing the district clears the seats.</p></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Start Date</label>
-        <input type="date" max="2100-12-31" value={editC.startDate} onChange={e => setEditC({...editC, startDate: e.target.value})} style={inp} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>End Date</label>
-        <input type="date" max="2100-12-31" value={editC.endDate || ''} min={editC.startDate} onChange={e => setEditC({...editC, endDate: e.target.value})} style={inp} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Status</label>
-        <select value={editC.status} onChange={e => setEditC({...editC, status: e.target.value})} style={inp}>
-          <option value="pending">Awaiting approval / payment</option>
-          <option value="approved">Active</option>
-          <option value="exited">Exited</option>
-          <option value="rejected">Rejected</option>
-        </select></div>
-      <div style={{ gridColumn: '1 / -1' }}><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Address</label>
-        <textarea value={editC.address || ''} onChange={e => setEditC({...editC, address: e.target.value})} style={{ ...inp, minHeight: '70px' }} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>GSTIN</label>
-        <input type="text" value={editC.gstin || ''} onChange={e => setEditC({...editC, gstin: e.target.value.toUpperCase()})} maxLength="15" style={inp} /></div>
-      <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Smart Card Number</label>
-        <input type="text" value={editC.smartCard || ''} onChange={e => setEditC({...editC, smartCard: e.target.value})} style={inp} /></div>
-      <div style={{ gridColumn: '1 / -1' }}><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Purpose</label>
-        <textarea value={editC.purpose} onChange={e => setEditC({...editC, purpose: e.target.value})} style={{ ...inp, minHeight: '80px' }} /></div>
     </div>
     <div style={{ display: 'flex', gap: '1rem' }}>
       <button onClick={async () => { const bad = (d) => d && !/^(20\d\d|2100)-\d\d-\d\d$/.test(d); if (bad(editC.startDate) || bad(editC.endDate)) { alert('Please enter the dates with a 4-digit year, e.g. 2026.'); return; } if (editC.endDate && editC.startDate && editC.endDate < editC.startDate) { alert('End date cannot be before the start date.'); return; } try { const num = (v) => (v === '' || v === undefined || v === null || isNaN(parseFloat(v))) ? null : parseFloat(v); const cleanPay = (p) => { if (!p) return null; const o = { ...p, amount: num(p.amount) }; Object.keys(o).forEach(k => { if (o[k] === undefined || o[k] === '') delete o[k]; }); return Object.keys(o).length && (o.amount !== null || o.reference) ? o : null; }; editC.cycle = Math.max(1, parseInt(editC.cycle, 10) || 1); if (editC.payment !== undefined) editC.payment = cleanPay(editC.payment); if (editC.renewal) { if (bad(editC.renewal.startDate) || bad(editC.renewal.endDate)) { alert('Please check the renewal dates (4-digit year).'); return; } editC.renewal = { ...editC.renewal, payment: cleanPay(editC.renewal.payment) }; } editC.history = (editC.history || []).map(h => ({ ...h, cycle: parseInt(h.cycle, 10) || 0, payment: cleanPay(h.payment) })); if (!editC.paymentStatus) delete editC.paymentStatus; const orig = coworking.find(x => x.firebaseId === editC.firebaseId); if (orig && String(orig.smartCard || '').trim() !== String(editC.smartCard || '').trim()) editC.smartCardCheck = null; await updateCoworkingFirebase(editC.firebaseId, editC); setCoworking(coworking.map(x => x.firebaseId === editC.firebaseId ? editC : x)); setEditC(null); setTab('admin-c'); alert('Coworking request updated!'); } catch(e) { alert('Error updating!'); } }} style={{ ...btn, flex: 1 }}>Save Changes</button>
@@ -3570,6 +3595,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             </div>
             <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#F9FAFB', borderRadius: '8px', border: '1px solid #e5e7eb' }}>
               <label style={{ fontWeight: '600', color: '#2B4C7E', fontSize: '0.9rem' }}><input type="checkbox" checked={m.emailOn} onChange={e => set({ emailOn: e.target.checked })} /> Email the PDF to {m.c.email} from workspace@startuptn.in</label>
+              {!m.emailOn && <p style={{ margin: '0.4rem 0 0', fontSize: '0.82rem', color: '#4b5563' }}>Recommended: the PDF is saved in Drive and <strong>not</strong> emailed. The Joint Director signs it with the DSC, then use <strong>Upload signed PDF & send</strong> on the booking card.</p>}
               {m.emailOn && <>
                 <label style={{ ...L, marginTop: '0.5rem' }}>Subject</label>
                 <input value={m.subject} onChange={e => set({ subject: e.target.value })} style={inp} />

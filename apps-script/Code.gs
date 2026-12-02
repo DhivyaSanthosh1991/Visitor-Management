@@ -29,6 +29,7 @@ function doPost(e) {
     if (body.action === 'paymentConfirmation') return json_(paymentConfirmation_(body));
     if (body.action === 'adminEmail') return json_(adminEmail_(body));
     if (body.action === 'issueAgreement') return json_(issueAgreement_(body));
+    if (body.action === 'sendSignedAgreement') return json_(sendSignedAgreement_(body));
     if (body.action === 'checkSmartCard') return json_(checkSmartCard_(body));
     if (body.action === 'uploadSignature') return json_(uploadSignature_(body));
     if (body.action === 'getSignatures') return json_(getSignatures_(body));
@@ -358,7 +359,7 @@ function financialYear_(d) {
 }
 
 var REGISTER_HEADERS = ['Agreement No.', 'Type', 'Agreement date', 'Generated on', 'Coworking ID', 'Company', 'District', 'Seat no(s)', 'Seats',
-  'Start date', 'End date', 'Term', 'Amount (Rs., incl. GST) *', 'Security deposit (Rs.)', 'Signature & seal placed', 'Emailed to company', 'Issued by', 'PDF'];
+  'Start date', 'End date', 'Term', 'Amount (Rs., incl. GST) *', 'Security deposit (Rs.)', 'Signature & seal placed', 'Emailed to company', 'Issued by', 'PDF', 'DSC-signed copy sent'];
 
 /** Adds one row per generated agreement to the "StartupTN Agreement Register" sheet (created on first use). */
 function appendRegister_(v, type, rec, pdfFile, signed, by, emailRequested) {
@@ -462,6 +463,62 @@ function issueAgreement_(body) {
     } catch (err) { emailError = String(err && err.message || err); }
   }
   return { ok: true, agreementNo: agreementNo, fileId: pdfFile.getId(), pdfUrl: pdfFile.getUrl(), emailed: emailed, emailError: emailError, issuedBy: admin.user.email };
+}
+
+/**
+ * The Joint Director signs the generated PDF with the DSC (outside the app); the admin uploads the signed PDF here.
+ * It is saved next to the original in Drive, marked in the Agreement Register, and emailed to the company.
+ */
+function sendSignedAgreement_(body) {
+  var admin = verifyAdmin_(body);
+  if (!admin.ok) return admin;
+  var props = PropertiesService.getScriptProperties();
+  var folderId = props.getProperty('AGREEMENTS_FOLDER_ID');
+  if (!folderId) return { ok: false, error: 'AGREEMENTS_FOLDER_ID is not set' };
+  var rec = getDoc_('coworking', body.firebaseId);
+  if (!rec) return { ok: false, error: 'booking not found' };
+  var dist = rec.district || 'Chennai';
+  if (admin.hub && admin.hub !== dist) return { ok: false, error: 'you can handle agreements of the ' + admin.hub + ' hub only' };
+  var ag = (rec.agreements || []).filter(function (a) { return a.no === body.agreementNo; })[0];
+  if (!ag) return { ok: false, error: 'this agreement number is not on the booking' };
+
+  var bytes;
+  try { bytes = Utilities.base64Decode(String(body.pdfBase64 || '')); } catch (e) { return { ok: false, error: 'the file could not be read' }; }
+  if (bytes.length < 1000) return { ok: false, error: 'the file is empty or too small' };
+  if (bytes.length > 20 * 1024 * 1024) return { ok: false, error: 'the file is larger than 20 MB' };
+  var head = String.fromCharCode(bytes[0] & 255, bytes[1] & 255, bytes[2] & 255, bytes[3] & 255, bytes[4] & 255);
+  if (head !== '%PDF-') return { ok: false, error: 'this is not a PDF file' };
+  var raw = Utilities.newBlob(bytes).getDataAsString('ISO-8859-1');
+  var digitallySigned = /\/ByteRange\s*\[/.test(raw) && /\/Type\s*\/Sig\b|\/SubFilter\s*\//.test(raw);
+  if (!digitallySigned && !body.allowUnsigned) return { ok: false, code: 'not_signed', error: 'This PDF does not seem to carry a digital signature (DSC).' };
+
+  var base = 'Agreement - ' + (rec.company || '') + ' - ' + rec.id + ' - ' + String(ag.no).replace(/\//g, '-');
+  try { if (ag.fileId) base = DriveApp.getFileById(ag.fileId).getName().replace(/\.pdf$/i, ''); } catch (e) {}
+  var file = DriveApp.getFolderById(folderId).createFile(Utilities.newBlob(bytes, 'application/pdf', base + ' - SIGNED.pdf'));
+
+  var emailed = false, emailError = '';
+  if (body.email && body.email.to) {
+    try {
+      var to = String(body.email.to).trim();
+      if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(to)) throw new Error('invalid recipient address');
+      sendPlain_(to, String(body.email.subject || 'Signed agreement - StartupTN').slice(0, 250), String(body.email.body || '').replace(/\{\{AGREEMENT_NO\}\}/g, ag.no), [file.getBlob()]);
+      emailed = true;
+    } catch (err) { emailError = String(err && err.message || err); }
+  }
+  try {
+    var id = props.getProperty('AGREEMENT_REGISTER_ID');
+    if (id) {
+      var sh = SpreadsheetApp.openById(id).getSheets()[0];
+      if (!sh.getRange(1, 19).getValue()) sh.getRange(1, 19).setValue('DSC-signed copy sent').setFontWeight('bold').setBackground('#DBEAFE');
+      var found = sh.createTextFinder(ag.no).matchEntireCell(true).findNext();
+      if (found) {
+        var row = found.getRow();
+        sh.getRange(row, 19).setValue((digitallySigned ? 'Yes' : 'Unsigned copy') + ' - ' + Utilities.formatDate(new Date(), TZ, 'dd MMM yyyy HH:mm') + ' by ' + admin.user.email);
+        if (emailed) sh.getRange(row, 16).setValue('Yes');
+      }
+    }
+  } catch (regErr) { Logger.log('register: ' + regErr); }
+  return { ok: true, fileId: file.getId(), pdfUrl: file.getUrl(), emailed: emailed, emailError: emailError, digitallySigned: digitallySigned, issuedBy: admin.user.email };
 }
 
 /**
