@@ -17,10 +17,11 @@ const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToEx
   const [open, setOpen] = useState(null);
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState('');
+  const [hub, setHub] = useState('');
 
   const bookings = [...coworking].filter((c) => c.company).sort((a, b) => idNum(b.id) - idNum(a.id));
   const groups = {};
-  bookings.forEach((b) => { (groups[companyKey(b.company)] ||= []).push(b); });
+  bookings.forEach((b) => { (groups[companyKey(b.company) + '|' + districtOf(b)] ||= []).push(b); });
 
   const list = Object.entries(groups).map(([key, bs]) => {
     // display name: the spelling used by the most recent booking
@@ -47,8 +48,8 @@ const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToEx
     const months = {};
     entries.forEach((e) => { (months[e.key] ||= []).push(e); });
     const monthList = Object.keys(months).sort().reverse().map((k) => ({ key: k, entries: months[k].sort((a, b) => idNum(b.b.id) - idNum(a.b.id) || b.cycle - a.cycle) }));
-    return { key, name, bs, team, seats, requestedSeats, unapproved, state, liveTeam, monthList };
-  }).sort((a, b) => a.name.localeCompare(b.name));
+    return { key, district: districtOf(bs[0]), name, bs, team, seats, requestedSeats, unapproved, state, liveTeam, monthList };
+  }).sort((a, b) => a.district.localeCompare(b.district) || a.name.localeCompare(b.name));
 
   // Totals follow the current coworking details: only members of approved, running bookings are counted
   const activeCompanies = list.filter((g) => g.state === 'active').length;
@@ -68,7 +69,8 @@ const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToEx
     closed: { border: '#d1d5db', head: '#F3F4F6', accent: '#9ca3af' },
     rejected: { border: '#d1d5db', head: '#F3F4F6', accent: '#9ca3af' }
   };
-  const shown = list.filter((g) => matchesState(g) && (!search || g.name.toLowerCase().includes(search.toLowerCase()) || g.bs.some((b) => (b.id || '').toLowerCase().includes(search.toLowerCase()))));
+  const hubList = [...new Set(list.map((g) => g.district))].sort();
+  const shown = list.filter((g) => (!hub || g.district === hub) && matchesState(g) && (!search || g.name.toLowerCase().includes(search.toLowerCase()) || g.bs.some((b) => (b.id || '').toLowerCase().includes(search.toLowerCase()))));
 
   const memberTable = (rows) => (
     <div style={{ overflowX: 'auto', marginTop: '0.5rem' }}>
@@ -106,9 +108,21 @@ const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToEx
             <Search size={16} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: '#6b7280' }} />
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or ID" style={{ ...inp, paddingLeft: '2.25rem', minWidth: '240px' }} />
           </div>
-          <button onClick={() => exportToExcel(members, 'StartupTN_CoworkingMembers')} style={{ ...btn, display: 'flex', alignItems: 'center', gap: '0.5rem' }}><Download size={18} /> Export Excel</button>
+          <button onClick={() => { const hubOfBooking = {}; coworking.forEach((c) => { hubOfBooking[c.id] = districtOf(c); }); const ok = new Set(shown.flatMap((g) => g.bs.map((b) => b.id))); exportToExcel(members.filter((m) => ok.has(m.bookingId)).map((m) => ({ District: hubOfBooking[m.bookingId] || '', ...m })), hub ? `StartupTN_CoworkingMembers_${hub}` : 'StartupTN_CoworkingMembers'); }} style={{ ...btn, display: 'flex', alignItems: 'center', gap: '0.5rem' }}><Download size={18} /> Export Excel</button>
         </div>
       </div>
+
+      {hubList.length > 1 && (
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.75rem', alignItems: 'center' }}>
+          <span style={{ color: '#6b7280', fontSize: '0.85rem' }}>Hub:</span>
+          {[{ k: '', l: 'All hubs', n: list.length }, ...hubList.map((d) => ({ k: d, l: d, n: list.filter((g) => g.district === d).length }))].map((f) => (
+            <button key={f.k} onClick={() => setHub(hub === f.k ? '' : f.k)}
+              style={{ padding: '0.3rem 0.8rem', borderRadius: '999px', border: '1px solid #cbd5e1', background: hub === f.k ? '#EFF6FF' : '#fff', color: '#2B4C7E', fontWeight: hub === f.k ? '700' : '500', cursor: 'pointer', outline: hub === f.k ? '2px solid #2B4C7E' : 'none' }}>
+              {f.l} ({f.n})
+            </button>
+          ))}
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
         {FILTERS.map((f) => (
@@ -121,15 +135,19 @@ const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToEx
 
       {shown.length === 0 && <p style={{ color: '#6b7280', textAlign: 'center', padding: '2rem' }}>No coworking bookings found.</p>}
 
-      {shown.map((g) => {
+      {shown.map((g, gi) => {
         const isOpen = open === g.key;
         const full = g.seats > 0 && g.liveTeam >= g.seats;
         const tone = TONE[g.state];
+        const newHub = !hub && hubList.length > 1 && (gi === 0 || shown[gi - 1].district !== g.district);
         return (
-          <div key={g.key} style={{ marginBottom: '1rem', border: `2px solid ${tone.border}`, borderRadius: '10px', overflow: 'hidden' }}>
+          <React.Fragment key={g.key}>
+          {newHub && <h3 style={{ margin: gi === 0 ? '0 0 0.75rem' : '1.5rem 0 0.75rem', color: '#2B4C7E', borderBottom: '2px solid #F5A623', paddingBottom: '0.3rem' }}>{g.district} <span style={{ fontSize: '0.85rem', color: '#6b7280', fontWeight: '500' }}>({shown.filter((x) => x.district === g.district).length} companies)</span></h3>}
+          <div style={{ marginBottom: '1rem', border: `2px solid ${tone.border}`, borderRadius: '10px', overflow: 'hidden' }}>
             <div onClick={() => setOpen(isOpen ? null : g.key)} style={{ background: tone.head, borderLeft: `6px solid ${tone.accent}`, borderBottom: isOpen ? `3px solid ${tone.accent}` : 'none', padding: '1rem 1.5rem', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '1.1rem', fontWeight: '700', color: g.state === 'active' ? '#2B4C7E' : tone.accent === '#9ca3af' ? '#4b5563' : tone.accent }}>{g.name}</span>
+                <span style={{ padding: '0.15rem 0.6rem', borderRadius: '10px', fontSize: '0.78rem', background: '#EEF2F7', color: '#2B4C7E' }}>{g.district}</span>
                 <span style={{ fontSize: '0.85rem', color: '#6b7280' }}>{g.bs.length} booking(s) | {g.monthList.length} month(s) | {g.state === 'unapproved' ? `${g.requestedSeats} seats requested` : `${g.seats} seats`}</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
@@ -181,6 +199,7 @@ const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToEx
               </div>
             )}
           </div>
+          </React.Fragment>
         );
       })}
     </div>

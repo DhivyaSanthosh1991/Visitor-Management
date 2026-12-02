@@ -78,7 +78,7 @@ const [coworkingSearch, setCoworkingSearch] = useState('');
 const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   
   const [vForm, setVForm] = useState({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', accompanying: [] });
-  const [eForm, setEForm] = useState({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '' });
+  const [eForm, setEForm] = useState({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '', district: hubOf || 'Chennai' });
   const [hForm, setHForm] = useState({ name: '', capacity: '', avail: 'available', district: hubOf || 'Chennai', kind: '' });
   const [bForm, setBForm] = useState({ 
     hallId: '', hallName: '', organizerName: '', email: '', 
@@ -97,6 +97,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   });
   
   const [editV, setEditV] = useState(null);
+  const [evHub, setEvHub] = useState('');
   const [editE, setEditE] = useState(null);
   const [editH, setEditH] = useState(null);
   const [editB, setEditB] = useState(null);
@@ -281,7 +282,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     setBookings(p => p.filter(b => (normDistrict(b.district) || hallDistrict(hallList.find(h => h.id === b.hallId))) === hubOf));
     setCoworking(p => p.filter(c => districtOf(c) === hubOf));
     setCoworkingMembers(p => p.filter(m => cowIds.has(m.bookingId)));
-    setVisitors([]); setEvents([]); setFeedbacks([]); setMonthlyArchives([]);
+    setVisitors([]); setEvents(p => p.filter(e => (normDistrict(e.district) || 'Chennai') === hubOf)); setFeedbacks([]); setMonthlyArchives([]);
     setSeatMapDistrict(hubOf);
     setHForm(f => ({ ...f, district: hubOf }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -289,7 +290,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 
   // A hub manager only has these screens
   useEffect(() => {
-    if (isAdmin && hubOf && !['home', 'admin-h', 'admin-b', 'admin-c', 'admin-cm', 'edit-c', 'edit-b'].includes(tab)) setTab('admin-c');
+    if (isAdmin && hubOf && !['home', 'admin-h', 'admin-b', 'admin-c', 'admin-cm', 'edit-c', 'edit-b', 'admin-e'].includes(tab)) setTab('admin-c');
   }, [isAdmin, hubOf, tab]);
 
   // Super admin: list of hub managers
@@ -470,9 +471,11 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     }
     
     try {
+      const allEv = editE ? [] : await getEvents();
       const ev = { 
-        id: editE?.id || generateId('E', events), 
+        id: editE?.id || generateId('E', allEv), 
         ...eForm, 
+        district: hubOf || normDistrict(eForm.district) || 'Chennai',
         regs: editE?.regs || [], 
         created: editE?.created || new Date().toLocaleString() 
       };
@@ -485,7 +488,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         setEvents([...events, { ...ev, firebaseId: newEvent.id }]);
       }
       
-      setEForm({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '' }); 
+      setEForm({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '', district: hubOf || 'Chennai' }); 
       setEditE(null); 
       alert('Event saved! Event ID: ' + ev.id);
     } catch (error) {
@@ -862,6 +865,9 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     }
   };
   
+  const evHubOf = (e) => normDistrict(e.district) || 'Chennai';
+  const shownEvents = events.filter(e => hubOf ? evHubOf(e) === hubOf : (!evHub || evHubOf(e) === evHub));
+
   // ---- Hall swap (admin / hub manager) ----
   const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(t || ''); return m ? (+m[1]) * 60 + (+m[2]) : null; };
   // Approved bookings of another hall-slot that overlap this booking's date and time
@@ -1594,7 +1600,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         ) : (
           <>
             {!hubOf && <button onClick={() => setTab('admin-v')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-v' ? '#2B4C7E' : 'transparent', color: tab === 'admin-v' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-v' ? '600' : '500', borderBottom: tab === 'admin-v' ? '3px solid #F5A623' : 'none' }}>Visitors</button>}
-            {!hubOf && <button onClick={() => setTab('admin-e')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-e' ? '#2B4C7E' : 'transparent', color: tab === 'admin-e' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-e' ? '600' : '500', borderBottom: tab === 'admin-e' ? '3px solid #F5A623' : 'none' }}>Events</button>}
+            {<button onClick={() => setTab('admin-e')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-e' ? '#2B4C7E' : 'transparent', color: tab === 'admin-e' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-e' ? '600' : '500', borderBottom: tab === 'admin-e' ? '3px solid #F5A623' : 'none' }}>Events</button>}
             <button onClick={() => setTab('admin-h')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-h' ? '#2B4C7E' : 'transparent', color: tab === 'admin-h' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-h' ? '600' : '500', borderBottom: tab === 'admin-h' ? '3px solid #F5A623' : 'none' }}>Halls</button>
             <button onClick={() => setTab('admin-b')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-b' ? '#2B4C7E' : 'transparent', color: tab === 'admin-b' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-b' ? '600' : '500', borderBottom: tab === 'admin-b' ? '3px solid #F5A623' : 'none' }}>Bookings</button>
             <button onClick={() => setTab('admin-c')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-c' ? '#2B4C7E' : 'transparent', color: tab === 'admin-c' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-c' ? '600' : '500', borderBottom: tab === 'admin-c' ? '3px solid #F5A623' : 'none', position: 'relative' }}>Coworking{unreadCow > 0 && <span style={badgeStyle}>{unreadCow}</span>}</button>
@@ -1807,7 +1813,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Select Event *</label>
           <select value={regForm.eventId} onChange={(e) => setRegForm({ ...regForm, eventId: e.target.value })} required style={inp}>
             <option value="">Choose event</option>
-            {getUpcomingEvents().map(e => <option key={e.id} value={e.id}>{e.eventName} - {e.date}</option>)}
+            {getUpcomingEvents().map(e => <option key={e.id} value={e.id}>{e.eventName} - {e.date}{e.district && normDistrict(e.district) !== 'Chennai' ? ` (${normDistrict(e.district)})` : ''}</option>)}
           </select>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
@@ -2355,10 +2361,20 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   <div style={card}>
     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
       <h2 style={{ color: '#2B4C7E', fontWeight: '700', margin: 0 }}>Event Management</h2>
-      <button onClick={() => exportToExcel(events, 'StartupTN_Events')} style={btn}><Download size={18} /> Export Excel</button>
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <button onClick={() => exportToExcel(shownEvents.map(({ regs, ...e }) => ({ ...e, hub: evHubOf(e), registrations: regs?.length || 0 })), hubOf ? `StartupTN_Events_${hubOf}` : (evHub ? `StartupTN_Events_${evHub}` : 'StartupTN_Events'))} style={btn}><Download size={18} /> Export events</button>
+        <button onClick={() => { const rows = shownEvents.flatMap(e => (e.regs || []).map(r => ({ Hub: evHubOf(e), 'Event ID': e.id, Event: e.eventName, 'Event date': e.date, ...r }))); exportToExcel(rows, hubOf ? `StartupTN_Registrations_${hubOf}` : (evHub ? `StartupTN_Registrations_${evHub}` : 'StartupTN_Registrations')); }} style={btn}><Download size={18} /> Export all registrations</button>
+      </div>
     </div>
+    {!hubOf && <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem', alignItems: 'center' }}>
+      <span style={{ color: '#6b7280', fontSize: '0.85rem' }}>Hub:</span>
+      {['', ...DISTRICTS].map(d => <button key={d} onClick={() => setEvHub(d)} style={{ padding: '0.3rem 0.8rem', borderRadius: '999px', border: '1px solid #cbd5e1', background: evHub === d ? '#EFF6FF' : '#fff', color: '#2B4C7E', fontWeight: evHub === d ? '700' : '500', cursor: 'pointer', outline: evHub === d ? '2px solid #2B4C7E' : 'none' }}>{d || 'All hubs'} ({events.filter(e => !d || evHubOf(e) === d).length})</button>)}
+    </div>}
     <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>{editE ? 'Edit' : 'Create'} Event</h3>
     <form onSubmit={submitE} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
+      <select value={hubOf || normDistrict(eForm.district) || 'Chennai'} onChange={(e) => setEForm({ ...eForm, district: e.target.value })} disabled={!!hubOf} style={inp} title="Hub">
+        {hubChoices.map(d => <option key={d} value={d}>Hub: {d}</option>)}
+      </select>
       <input type="text" placeholder="Event Name *" value={eForm.eventName} onChange={(e) => setEForm({ ...eForm, eventName: e.target.value })} required style={inp} />
       <input type="text" placeholder="Organizer *" value={eForm.organizer} onChange={(e) => setEForm({ ...eForm, organizer: e.target.value })} required style={inp} />
       <input type="text" placeholder="Partner" value={eForm.partner} onChange={(e) => setEForm({ ...eForm, partner: e.target.value })} style={inp} />
@@ -2377,19 +2393,19 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       <button type="submit" style={{ ...btn, gridColumn: '1 / -1' }}>{editE ? 'Update' : 'Create'} Event</button>
       {editE && <button type="button" onClick={() => { setEditE(null); setEForm({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '' }); }} style={{ ...btn, gridColumn: '1 / -1', background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>}
     </form>
-    <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>All Events ({events.length})</h3>
-    {events.length > 0 ? events.map(e => (
+    <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>{hubOf ? `${hubOf} Events` : 'All Events'} ({shownEvents.length})</h3>
+    {shownEvents.length > 0 ? shownEvents.map(e => (
       <div key={e.id} style={{ background: '#f3f4f6', padding: '1.5rem', borderRadius: '8px', marginBottom: '1rem', border: '2px solid #2B4C7E' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
           <div>
-            <h3 style={{ color: '#2B4C7E', fontWeight: '600', margin: '0 0 0.5rem' }}>{e.eventName} <span style={{ fontSize: '0.85rem', color: '#6b7280' }}>({e.id})</span></h3>
+            <h3 style={{ color: '#2B4C7E', fontWeight: '600', margin: '0 0 0.5rem' }}>{e.eventName} <span style={{ fontSize: '0.85rem', color: '#6b7280' }}>({e.id})</span> <span style={{ padding: '0.1rem 0.55rem', borderRadius: '10px', fontSize: '0.75rem', background: '#EEF2F7', color: '#2B4C7E' }}>{evHubOf(e)}</span></h3>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><Calendar size={16} style={{ verticalAlign: 'middle' }} /> {e.date} | {e.start} - {e.end}</p>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><MapPin size={16} style={{ verticalAlign: 'middle' }} /> {e.venue}</p>
             <p style={{ color: '#1f2937', margin: '0.5rem 0' }}>{e.desc}</p>
             <p style={{ color: '#2B4C7E', fontWeight: '600' }}>Registrations: {e.regs?.length || 0}{e.max && ` / ${e.max}`}</p>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', height: 'fit-content' }}>
-            <button onClick={() => { setEditE(e); setEForm({ eventName: e.eventName, organizer: e.organizer, partner: e.partner, type: e.type, date: e.date, start: e.start, end: e.end, venue: e.venue, desc: e.desc, max: e.max }); }} style={{ padding: '0.5rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Edit2 size={18} /></button>
+            <button onClick={() => { setEditE(e); setEForm({ eventName: e.eventName, organizer: e.organizer, partner: e.partner, type: e.type, date: e.date, start: e.start, end: e.end, venue: e.venue, desc: e.desc, max: e.max, district: normDistrict(e.district) || 'Chennai' }); }} style={{ padding: '0.5rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Edit2 size={18} /></button>
             <button onClick={async () => { 
   if (confirm('Delete?')) {
     try {
@@ -3447,7 +3463,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 {tab === 'admin-hm' && isAdmin && !hubOf && (
   <div style={card}>
     <h2 style={{ color: '#2B4C7E', fontWeight: '700', margin: '0 0 0.5rem' }}>Hub Managers</h2>
-    <p style={{ color: '#6b7280', margin: '0 0 1.5rem', fontSize: '0.9rem' }}>A hub manager can approve and manage co-working requests, seat allocation, halls, hall bookings, members and agreements of <strong>their own hub only</strong>. They do not see visitors, events, feedback, reports or other hubs.</p>
+    <p style={{ color: '#6b7280', margin: '0 0 1.5rem', fontSize: '0.9rem' }}>A hub manager can approve and manage co-working requests, seat allocation, halls, hall bookings, members, agreements and events (post events and export registrations) of <strong>their own hub only</strong>. They do not see visitors, feedback, reports or other hubs.</p>
     <form onSubmit={async (e) => {
       e.preventDefault();
       const email = hmForm.email.trim().toLowerCase();
