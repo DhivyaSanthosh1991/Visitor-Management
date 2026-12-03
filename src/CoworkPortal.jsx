@@ -367,6 +367,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
               {rec.invoices.map(i => (
                 <div key={i.no} style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', padding: '0.5rem 0', borderTop: '1px dashed #e5e7eb', fontSize: '0.9rem' }}>
                   <strong style={{ color: '#2B4C7E' }}>{i.no}</strong>
+                  {i.docType === 'proforma' && <span style={{ padding: '0.1rem 0.5rem', borderRadius: '10px', fontSize: '0.75rem', background: 'rgba(245,166,35,0.15)', color: '#92600a' }}>Proforma</span>}
                   <span style={{ color: '#6b7280' }}>{invDate(i.date)} · {i.lines && i.lines[0] ? i.lines[0].title : ''} · INR {money(i.total)}</span>
                   <button onClick={() => downloadInvoice(i)} style={{ padding: '0.25rem 0.8rem', background: 'rgba(45,74,124,0.1)', color: '#2B4C7E', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Download PDF</button>
                 </div>

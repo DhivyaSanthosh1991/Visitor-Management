@@ -6,7 +6,7 @@ import { auth } from './firebase';
 import CoworkPortal from './CoworkPortal';
 import CoworkMembersAdmin from './CoworkMembersAdmin';
 import SeatPlan from './SeatPlan';
-import { INVOICE, hubCode, buildInvoice, invoiceBase64, downloadInvoice, taxableFromGross, taxFor, todayIso, dmy, invDate, money, r2 } from './invoice';
+import { INVOICE, hubCode, buildInvoice, invoiceBase64, downloadInvoice, taxableFromGross, taxFor, todayIso, addDaysIso, isProforma, dmy, invDate, money, r2 } from './invoice';
 import { mailEnabled, reserveInvoiceNo, sendInvoiceMail, sendPaymentConfirmation, sendAdminEmail, issueAgreement, sendSignedAgreement, checkSmartCard, getSignatures } from './mailer';
 import {
   daysUntil, formatDate, needsReminder, applyRenewal, statusMeta, isActive, isPaid, needsApproval,
@@ -78,6 +78,7 @@ const [visitorDateTo, setVisitorDateTo] = useState('');
 const [selectedVisitors, setSelectedVisitors] = useState([]);
 const [bookingSearch, setBookingSearch] = useState('');
 const [bookingStatusFilter, setBookingStatusFilter] = useState('all');
+  const [bookingHub, setBookingHub] = useState('');
 const [coworkingSearch, setCoworkingSearch] = useState('');
 const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   
@@ -226,9 +227,12 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       
       const matchesStatus = bookingStatusFilter === 'all' || b.status === bookingStatusFilter;
       
-      return matchesSearch && matchesStatus;
+      const matchesHub = !bookingHub || bookingHubOf(b) === bookingHub;
+
+      return matchesSearch && matchesStatus && matchesHub;
     });
   };
+  const bookingHubOf = (b) => normDistrict(b.district) || hallDistrict(halls.find(h => h.id === b.hallId)) || 'Chennai';
 
   // What does the admin need to do with this coworking record?
   const cowFlags = (c) => {
@@ -916,20 +920,23 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       setBookings(prev => prev.map(x => x.firebaseId === rec.firebaseId ? rec : x));
     } else await saveCowork(rec);
   };
-  const invoiceMail = (inv, rec, kind) => ({
+  const invoiceMail = (inv, rec, kind) => isProforma(inv) ? ({
+    subject: `Proforma Invoice ${inv.no} - StartupTN ${kind === 'hall' ? 'Hall Booking' : 'Co-working Space'}`,
+    body: `Dear ${rec.organizerName || rec.name},\n\nPlease find attached the proforma invoice for your ${kind === 'hall' ? 'hall booking' : 'co-working space'}, for your internal approval.\n\nProforma Invoice No: ${inv.no}\nDate: ${invDate(inv.date)}${inv.dueDate ? `\nDue date: ${invDate(inv.dueDate)}` : ''}\nBooking ID: ${rec.id}\nAmount (incl. GST): Rs. ${money(inv.total)}\n\nThis is not a tax invoice. A tax invoice will be issued once the payment is received.\n\nYou can download this document again at any time with your Booking ID:\n${window.location.origin}/?invoice=${encodeURIComponent(rec.id)}\n\nBest regards,\nStartupTN Team`,
+  }) : ({
     subject: `Invoice ${inv.no} - StartupTN ${kind === 'hall' ? 'Hall Booking' : 'Co-working Space'}`,
     body: `Dear ${rec.organizerName || rec.name},\n\nPlease find attached the invoice for your ${kind === 'hall' ? 'hall booking' : 'co-working space'}.\n\nInvoice No: ${inv.no}\nDate: ${invDate(inv.date)}\nBooking ID: ${rec.id}\nAmount (incl. GST): Rs. ${money(inv.total)}\n\nYou can download this invoice again at any time with your Booking ID:\n${window.location.origin}/?invoice=${encodeURIComponent(rec.id)}\n\nBest regards,\nStartupTN Team`,
   });
   // Reserve the number, build the invoice, save it on the booking and e-mail the PDF to the registered address.
-  const issueInvoice = async ({ kind, rec, buyer, lines, purpose, paymentRef }) => {
+  const issueInvoice = async ({ kind, rec, buyer, lines, purpose, paymentRef, discount, docType, dueDate }) => {
     const key = `${kind}|${rec.id}|${purpose}`;
     const existing = (rec.invoices || []).find(i => i.key === key);
     if (existing) return { ok: true, inv: existing, existing: true, emailed: !!existing.emailed };
     const hub = invHubOf(kind, rec);
     const date = todayIso();
-    const r = await reserveInvoiceNo({ key, kind, hub, hubCode: hubCode(hub), date });
+    const r = await reserveInvoiceNo({ key, kind: docType === 'proforma' ? 'proforma' : kind, hub, hubCode: hubCode(hub), date });
     if (!r.ok) return { ok: false, error: r.error };
-    const inv = buildInvoice({ no: r.no, kind, hub, bookingId: rec.id, key, date, buyer, lines, paymentRef, issuedBy: (auth.currentUser && auth.currentUser.email) || '' });
+    const inv = buildInvoice({ no: r.no, kind, hub, bookingId: rec.id, key, date, buyer, lines, paymentRef, discount, docType, dueDate, issuedBy: (auth.currentUser && auth.currentUser.email) || '' });
     let saved = { ...rec, invoices: [...(rec.invoices || []), inv] };
     try { await persistInv(kind, saved); } catch (e) { console.error(e); return { ok: false, error: 'the invoice could not be saved on the booking' }; }
     const out = await mailInvoice(kind, saved, inv);
@@ -946,18 +953,20 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       return { emailed: true };
     } catch (e) { console.error(e); return { emailed: false, error: String(e.message || e) }; }
   };
-  const invoiceNote = (r, rec) => !r.ok ? `The invoice could not be generated: ${r.error}\nYou can generate it from the booking card ("Generate invoice").`
+  const invoiceNote = (r, rec) => !r.ok ? `The invoice could not be generated: ${r.error}\nYou can generate it from the booking card.`
     : r.existing ? `Invoice ${r.inv.no} was already generated for this payment.`
-    : r.emailed ? `Invoice ${r.inv.no} generated and emailed to ${rec.email}.`
-    : `Invoice ${r.inv.no} generated, but the email failed (${r.emailError}). Use "Resend" on the booking card.`;
+    : r.emailed ? `${isProforma(r.inv) ? 'Proforma invoice' : 'Invoice'} ${r.inv.no} generated and emailed to ${rec.email}.`
+    : `${isProforma(r.inv) ? 'Proforma invoice' : 'Invoice'} ${r.inv.no} generated, but the email failed (${r.emailError}). Use "Resend" on the booking card.`;
 
   const coworkBuyer = (c) => ({ name: c.company || c.name, address: c.address || c.officeAddress || '', gstin: c.gstin || '' });
   const rentInvoice = async (rec, pay, from, to, seats) => {
     const hub = districtOf(rec);
     const n = parseInt(seats, 10) || 0;
+    // The amount paid already has the Smart Card discount and 18% GST in it; the invoice shows the rent before discount
+    const disc = Math.max(parseFloat(pay.discount) || 0, 0);
     return issueInvoice({ kind: 'cowork', rec, buyer: coworkBuyer(rec), purpose: `rent-${rec.cycle || 1}`,
-      paymentRef: [pay.reference, pay.mode].filter(Boolean).join(' / '),
-      lines: [{ title: 'Rental - Co Working Space', details: [`Co Working Space - ${n} seat${n === 1 ? '' : 's'}`, `${dmy(from)} to ${dmy(to)}`, `StartupTN-${hub} Hub`], amount: taxableFromGross(pay.amount) }] });
+      paymentRef: [pay.reference, pay.mode].filter(Boolean).join(' / '), discount: disc,
+      lines: [{ title: 'Rental - Co Working Space', details: [`Co Working Space - ${n} seat${n === 1 ? '' : 's'}`, `${dmy(from)} to ${dmy(to)}`, `StartupTN-${hub} Hub`], amount: r2(taxableFromGross(pay.amount) + disc) }] });
   };
   // Manual button on a verified booking that has no invoice yet
   const generateRentInvoice = async (c) => {
@@ -978,24 +987,41 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       alert(o.emailed ? `Invoice ${inv.no} emailed to ${rec.email}.` : `Email failed: ${o.error}`);
     } finally { setInvBusy(''); }
   };
-  // Hall booking: the admin enters the charge, the rest is automatic
-  const openHallInvoice = (b) => {
+  // Hall invoice / proforma invoice, and co-working proforma: the admin enters the charge, the rest is automatic
+  const openInvoiceModal = (kind, rec, docType) => {
     if (!mailEnabled) { alert('The Google Workspace mailer is not configured, so invoice numbers cannot be generated.'); return; }
-    const hub = invHubOf('hall', b);
-    const n = (b.invoices || []).length + 1;
-    setInvModal({ b, n, name: b.organization || b.organizerName || '', address: b.address || '', gstin: b.gstin || '',
-      title: 'Rental - Hall Booking', details: `${b.hallName}\n${dmy(b.date)}, ${b.start} - ${b.end}\nStartupTN-${hub} Hub`, amount: '', busy: false });
+    const proforma = docType === 'proforma';
+    const hub = invHubOf(kind, rec);
+    const n = (rec.invoices || []).filter(i => isProforma(i) === proforma).length + 1;
+    let base;
+    if (kind === 'hall') {
+      base = { name: rec.organization || rec.organizerName || '', address: rec.address || '', gstin: rec.gstin || '',
+        title: proforma ? 'Co-working Space: Hall Booking' : 'Rental - Hall Booking', details: `${rec.hallName}\n${dmy(rec.date)}, ${rec.start} - ${rec.end}\nStartupTN-${hub} Hub`, amount: '', discount: '' };
+    } else {
+      const b = coworkBuyer(rec);
+      const seats = parseInt(rec.seats, 10) || 0;
+      const months = Math.max(parseInt((/(\d+)\s*month/.exec(termText(rec.startDate, rec.endDate)) || [])[1], 10) || 1, 1);
+      const gross = r2(hubRate(rec) * seats * months);
+      base = { name: b.name, address: b.address, gstin: b.gstin, title: 'Rental - Co Working Space',
+        details: `Co Working Space - ${seats} seat${seats === 1 ? '' : 's'}\n${dmy(rec.startDate)} to ${dmy(rec.endDate)}\nStartupTN-${hub} Hub`,
+        amount: gross || '', discount: smartCardOk(rec) && gross ? r2(gross * AGREEMENT.SMARTCARD_PCT / 100) : '' };
+    }
+    setInvModal({ kind, b: rec, docType: proforma ? 'proforma' : 'tax', n, dueDate: addDaysIso(todayIso(), INVOICE.dueDays), busy: false, ...base });
   };
-  const confirmHallInvoice = async () => {
+  const confirmInvoiceModal = async () => {
     const m = invModal;
     const amt = parseFloat(m.amount);
-    if (!(amt > 0)) { alert('Enter the hall charge (before GST).'); return; }
+    const disc = parseFloat(m.discount) || 0;
+    if (!(amt > 0)) { alert('Enter the charge (before discount and GST).'); return; }
+    if (disc < 0 || disc >= amt) { alert('The discount must be less than the charge.'); return; }
     if (!m.name.trim()) { alert('Enter the name to bill.'); return; }
     if (m.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(m.gstin.trim())) { alert('The GSTIN does not look valid (15 characters, e.g. 33AAICT5336R1ZQ).'); return; }
+    const proforma = m.docType === 'proforma';
     setInvModal({ ...m, busy: true });
     try {
-      const r = await issueInvoice({ kind: 'hall', rec: m.b, buyer: { name: m.name.trim(), address: m.address.trim(), gstin: m.gstin.trim() }, purpose: `hall-${m.n}`,
-        lines: [{ title: m.title.trim() || 'Rental - Hall Booking', details: m.details.split('\n').map(x => x.trim()).filter(Boolean), amount: amt }] });
+      const r = await issueInvoice({ kind: m.kind, rec: m.b, buyer: { name: m.name.trim(), address: m.address.trim(), gstin: m.gstin.trim() },
+        purpose: `${proforma ? 'prof' : m.kind}-${m.n}`, docType: m.docType, dueDate: proforma ? m.dueDate : '', discount: disc,
+        lines: [{ title: m.title.trim() || 'Rental', details: m.details.split('\n').map(x => x.trim()).filter(Boolean), amount: amt }] });
       setInvModal(null);
       alert(invoiceNote(r, m.b));
     } catch (e) { console.error(e); setInvModal({ ...m, busy: false }); alert('Error generating the invoice.'); }
@@ -1009,6 +1035,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         {list.map(i => (
           <div key={i.no} style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', padding: '0.5rem 0', borderTop: '1px dashed #e5e7eb', fontSize: '0.9rem' }}>
             <strong style={{ color: '#2B4C7E' }}>{i.no}</strong>
+            {isProforma(i) && <span style={{ padding: '0.1rem 0.5rem', borderRadius: '10px', fontSize: '0.75rem', background: 'rgba(245,166,35,0.15)', color: '#92600a' }}>Proforma</span>}
             <span style={{ color: '#6b7280' }}>{invDate(i.date)} · {i.lines && i.lines[0] ? i.lines[0].title : ''} · INR {money(i.total)}</span>
             <span style={{ color: i.emailed ? '#059669' : '#92600a', fontSize: '0.8rem' }}>{i.emailed ? '✓ emailed' : 'not emailed'}</span>
             <button onClick={() => downloadInvoice(i)} style={{ padding: '0.25rem 0.7rem', background: 'rgba(45,74,124,0.1)', color: '#2B4C7E', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Download</button>
@@ -1162,7 +1189,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     const problems = refProblems(coworking, c, payment.reference, isRenewal ? 'pending renewal payment' : 'current payment');
     const from = payment.periodFrom || (isRenewal ? c.renewal.startDate : c.startDate) || '';
     const to = payment.periodTo || (isRenewal ? c.renewal.endDate : c.endDate) || '';
-    setVerifyModal({ rec: c, payment, isRenewal, problems, from, to });
+    const sugg = smartCardOk(c) && parseFloat(payment.amount) > 0 ? r2(taxableFromGross(payment.amount) * AGREEMENT.SMARTCARD_PCT / (100 - AGREEMENT.SMARTCARD_PCT)) : '';
+    setVerifyModal({ rec: c, payment, isRenewal, problems, from, to, discount: payment.discount != null && payment.discount !== '' ? payment.discount : sugg });
   };
 
   // Pull back a verification done by mistake
@@ -1195,7 +1223,12 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     if (!reference) return;
     const probs = refProblems(coworking, c, reference, null);
     if (probs.length && !confirm(`Check this reference before saving:\n\n${probs.join('\n')}\n\nRecord it anyway?`)) return;
-    verifyPayment(c.id, { amount, mode: 'Offline (recorded by admin)', reference: reference.trim() });
+    let discount = 0;
+    if (smartCardOk(c)) {
+      const sg = r2(taxableFromGross(amount) * AGREEMENT.SMARTCARD_PCT / (100 - AGREEMENT.SMARTCARD_PCT));
+      discount = Math.max(parseFloat(prompt('Smart Card discount included in this amount (₹, before GST) - shown on the invoice:', String(sg))) || 0, 0);
+    }
+    verifyPayment(c.id, { amount, mode: 'Offline (recorded by admin)', reference: reference.trim(), discount });
   };
 
   const rejectPayment = async (c) => {
@@ -1507,6 +1540,9 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               {(c.paymentStatus === 'paid' && parseFloat(c.payment && c.payment.amount) > 0 && !(c.invoices || []).some(i => i.key === `cowork|${c.id}|rent-${c.cycle || 1}`)) && (
                 <button disabled={invBusy === c.id} onClick={() => generateRentInvoice(c)} style={{ ...okBtn, color: '#2B4C7E', borderColor: '#93c5fd', background: 'rgba(147,197,253,0.2)' }}>🧾 Generate invoice</button>
               )}
+              {c.status !== 'rejected' && c.status !== 'exited' && (
+                <button onClick={() => openInvoiceModal('cowork', c, 'proforma')} style={{ ...okBtn, color: '#92600a', borderColor: '#F5A623', background: 'rgba(245,166,35,0.1)' }}>📄 Proforma invoice</button>
+              )}
               {c.status === 'approved' && (
                 <button onClick={() => adminExit(c)} style={{ ...badBtn, color: '#6b7280', borderColor: '#6b7280', background: 'rgba(107,114,128,0.1)' }}>Mark Exited</button>
               )}
@@ -1566,7 +1602,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <button onClick={() => { const m = prompt('Approval message (optional):'); if (m !== null) updateBooking(b.id, 'approved', m); }} style={{ flex: 1, padding: '0.75rem', background: 'rgba(13, 140, 79, 0.1)', color: '#059669', border: '2px solid #059669', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}><CheckCircle size={18} style={{ verticalAlign: 'middle' }} /> Approve</button>
             <button onClick={() => { const m = prompt('Rejection reason:'); if (m) updateBooking(b.id, 'rejected', m); }} style={{ flex: 1, padding: '0.75rem', background: 'rgba(220, 38, 38, 0.1)', color: '#dc2626', border: '2px solid #dc2626', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}><XCircle size={18} style={{ verticalAlign: 'middle' }} /> Reject</button>
           </>}
-          {b.status === 'approved' && <button onClick={() => openHallInvoice(b)} style={{ padding: '0.75rem 1rem', background: 'rgba(147, 197, 253, 0.2)', color: '#2B4C7E', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>🧾 {(b.invoices || []).length ? 'New invoice' : 'Generate invoice'}</button>}
+          {b.status === 'approved' && <button onClick={() => openInvoiceModal('hall', b, 'tax')} style={{ padding: '0.75rem 1rem', background: 'rgba(147, 197, 253, 0.2)', color: '#2B4C7E', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>🧾 {(b.invoices || []).some(i => !isProforma(i)) ? 'New invoice' : 'Generate invoice'}</button>}
+          {(b.status === 'pending' || b.status === 'approved') && <button onClick={() => openInvoiceModal('hall', b, 'proforma')} style={{ padding: '0.75rem 1rem', background: 'rgba(245, 166, 35, 0.12)', color: '#92600a', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>📄 Proforma</button>}
           {b.status !== 'rejected' && <button onClick={() => openSwap(b)} title="Swap to another hall" style={{ padding: '0.75rem 1rem', background: 'rgba(245, 166, 35, 0.12)', color: '#92600a', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>⇄ Swap hall</button>}
           <button onClick={() => { setEditB(b); setTab('edit-b'); }} style={{ padding: '0.75rem 1rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '6px', cursor: 'pointer' }}><Edit2 size={18} /></button>
           <button onClick={async () => { 
@@ -2670,14 +2707,29 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       <option value="approved">Approved</option>
       <option value="rejected">Rejected</option>
     </select>
-    <button onClick={() => exportToExcel(getFilteredBookings(), 'StartupTN_Bookings')} style={btn}><Download size={18} /> Export Excel</button>
+    <button onClick={() => exportToExcel(getFilteredBookings(), bookingHub ? `StartupTN_Bookings_${bookingHub}` : 'StartupTN_Bookings')} style={btn}><Download size={18} /> Export Excel</button>
   </div>
 </div>
+    {!hubOf && (() => {
+      const hubsIn = [...new Set(bookings.map(bookingHubOf))].sort();
+      if (hubsIn.length < 2) return null;
+      return (
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem', alignItems: 'center' }}>
+          <span style={{ color: '#6b7280', fontSize: '0.85rem' }}>Hub:</span>
+          {[{ k: '', l: 'All hubs', n: bookings.length }, ...hubsIn.map(d => ({ k: d, l: d, n: bookings.filter(b => bookingHubOf(b) === d).length }))].map(f => (
+            <button key={f.k} onClick={() => setBookingHub(bookingHub === f.k ? '' : f.k)}
+              style={{ padding: '0.3rem 0.8rem', borderRadius: '999px', border: '1px solid #cbd5e1', background: bookingHub === f.k ? '#EFF6FF' : '#fff', color: '#2B4C7E', fontWeight: bookingHub === f.k ? '700' : '500', cursor: 'pointer', outline: bookingHub === f.k ? '2px solid #2B4C7E' : 'none' }}>
+              {f.l} ({f.n})
+            </button>
+          ))}
+        </div>
+      );
+    })()}
     <div style={{ display: 'flex', gap: '1rem', marginBottom: '2rem' }}>
       {[
-        { l: 'Pending', v: bookings.filter(b => b.status === 'pending').length, c: '#F5A623' },
-        { l: 'Approved', v: bookings.filter(b => b.status === 'approved').length, c: '#059669' },
-        { l: 'Rejected', v: bookings.filter(b => b.status === 'rejected').length, c: '#dc2626' }
+        { l: 'Pending', v: bookings.filter(b => (!bookingHub || bookingHubOf(b) === bookingHub) && b.status === 'pending').length, c: '#F5A623' },
+        { l: 'Approved', v: bookings.filter(b => (!bookingHub || bookingHubOf(b) === bookingHub) && b.status === 'approved').length, c: '#059669' },
+        { l: 'Rejected', v: bookings.filter(b => (!bookingHub || bookingHubOf(b) === bookingHub) && b.status === 'rejected').length, c: '#dc2626' }
       ].map(x => (
         <div key={x.l} style={{ padding: '1rem', background: '#f3f4f6', borderRadius: '8px', flex: 1, textAlign: 'center' }}>
           <p style={{ color: x.c, fontSize: '1.5rem', margin: 0, fontWeight: '700' }}>{x.v}</p>
@@ -2985,6 +3037,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               <div><label style={lab}>Amount (₹)</label><input type="number" value={pay.amount ?? ''} onChange={e => setPay('amount', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Mode</label><input type="text" value={pay.mode || ''} onChange={e => setPay('mode', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Reference no.</label><input type="text" value={pay.reference || ''} onChange={e => setPay('reference', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Smart Card discount (₹, before GST)</label><input type="number" min="0" value={pay.discount ?? ''} onChange={e => setPay('discount', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Verified on</label><input type="text" value={pay.verifiedOn || ''} onChange={e => setPay('verifiedOn', e.target.value)} style={sm} /></div>
             </div>
             {r && <>
@@ -2999,6 +3052,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                   </select></div>
                 <div><label style={lab}>Amount (₹)</label><input type="number" value={r.payment?.amount ?? ''} onChange={e => setRenPay('amount', e.target.value)} style={sm} /></div>
                 <div><label style={lab}>Reference no.</label><input type="text" value={r.payment?.reference || ''} onChange={e => setRenPay('reference', e.target.value)} style={sm} /></div>
+                <div><label style={lab}>Smart Card discount (₹, before GST)</label><input type="number" min="0" value={r.payment?.discount ?? ''} onChange={e => setRenPay('discount', e.target.value)} style={sm} /></div>
               </div>
               <button onClick={() => { if (confirm('Remove the pending renewal request from this record?')) setEditC({ ...editC, renewal: null }); }} style={{ marginTop: '0.75rem', padding: '0.5rem 0.9rem', background: 'rgba(220,38,38,0.08)', color: '#dc2626', border: '1px solid #dc2626', borderRadius: '6px', cursor: 'pointer' }}>Remove pending renewal</button>
             </>}
@@ -3057,6 +3111,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             {list.map(i => (
               <div key={i.no} style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', padding: '0.75rem 0', borderTop: '1px solid #e5e7eb' }}>
                 <strong style={{ color: '#2B4C7E' }}>{i.no}</strong>
+                {isProforma(i) && <span style={{ padding: '0.1rem 0.5rem', borderRadius: '10px', fontSize: '0.75rem', background: 'rgba(245,166,35,0.15)', color: '#92600a' }}>Proforma</span>}
                 <span style={{ color: '#6b7280' }}>{invDate(i.date)} · {i.lines && i.lines[0] ? i.lines[0].title : ''} · INR {money(i.total)}</span>
                 <button onClick={() => downloadInvoice(i)} style={{ padding: '0.35rem 0.9rem', background: 'rgba(45,74,124,0.1)', color: '#2B4C7E', border: '2px solid #2B4C7E', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Download PDF</button>
               </div>
@@ -3940,14 +3995,16 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 
       {invModal && (() => {
         const m = invModal;
+        const proforma = m.docType === 'proforma';
         const amt = parseFloat(m.amount) || 0;
-        const t = taxFor(amt, m.gstin);
+        const disc = Math.min(Math.max(parseFloat(m.discount) || 0, 0), amt);
+        const t = taxFor(amt - disc, m.gstin);
         const lab = { display: 'block', margin: '0.7rem 0 0.25rem', color: '#6b7280', fontSize: '0.85rem' };
         return (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
             <div style={{ background: 'white', borderRadius: '12px', padding: '1.5rem', maxWidth: '560px', width: '100%', maxHeight: '90vh', overflow: 'auto' }}>
-              <h3 style={{ margin: '0 0 0.25rem', color: '#2B4C7E' }}>Generate invoice — {m.b.id}</h3>
-              <p style={{ margin: 0, color: '#6b7280', fontSize: '0.88rem' }}>The invoice number is given automatically. The PDF is emailed to {m.b.email || 'the registered email'} and the organizer can also download it with the Booking ID.</p>
+              <h3 style={{ margin: '0 0 0.25rem', color: '#2B4C7E' }}>{proforma ? 'Proforma invoice' : 'Generate invoice'} — {m.b.id}</h3>
+              <p style={{ margin: 0, color: '#6b7280', fontSize: '0.88rem' }}>The number is given automatically. The PDF is emailed to {m.b.email || 'the registered email'} (copy to admin) and can also be downloaded with the Booking ID.{proforma ? ' A proforma invoice is not a tax invoice; it is for approval before payment.' : ''}</p>
               <label style={lab}>Bill to (name)</label>
               <input type="text" value={m.name} onChange={e => setInvModal({ ...m, name: e.target.value })} style={inp} />
               <label style={lab}>Address</label>
@@ -3958,12 +4015,18 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               <input type="text" value={m.title} onChange={e => setInvModal({ ...m, title: e.target.value })} style={inp} />
               <label style={lab}>Details (one line each)</label>
               <textarea value={m.details} onChange={e => setInvModal({ ...m, details: e.target.value })} style={{ ...inp, minHeight: '80px' }} />
-              <label style={lab}>Hall charge before GST (₹)</label>
-              <input type="number" min="0" value={m.amount} onChange={e => setInvModal({ ...m, amount: e.target.value })} style={inp} />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.75rem' }}>
+                <div><label style={lab}>Charge before discount & GST (₹)</label>
+                  <input type="number" min="0" value={m.amount} onChange={e => setInvModal({ ...m, amount: e.target.value })} style={inp} /></div>
+                <div><label style={lab}>Smart Card / other discount (₹)</label>
+                  <input type="number" min="0" value={m.discount} onChange={e => setInvModal({ ...m, discount: e.target.value })} style={inp} placeholder="0" /></div>
+                {proforma && <div><label style={lab}>Due date</label>
+                  <input type="date" value={m.dueDate} onChange={e => setInvModal({ ...m, dueDate: e.target.value })} style={inp} /></div>}
+              </div>
               {amt > 0 && <p style={{ margin: '0.6rem 0 0', color: '#1f2937', fontSize: '0.9rem' }}>
-                {t.igst ? `IGST 18%: ₹${money(t.igst)}` : `CGST 9%: ₹${money(t.cgst)} + SGST 9%: ₹${money(t.sgst)}`} → <strong>Total ₹{money(t.total)}</strong></p>}
+                {disc > 0 ? `Less discount ₹${money(disc)} → taxable ₹${money(amt - disc)}. ` : ''}{t.igst ? `IGST 18%: ₹${money(t.igst)}` : `CGST 9%: ₹${money(t.cgst)} + SGST 9%: ₹${money(t.sgst)}`} → <strong>Total ₹{money(t.total)}</strong></p>}
               <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.25rem' }}>
-                <button disabled={m.busy} onClick={confirmHallInvoice} style={{ flex: 1, padding: '0.7rem', background: 'rgba(45,74,124,0.1)', color: '#2B4C7E', border: '2px solid #2B4C7E', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>{m.busy ? 'Generating…' : 'Generate & email invoice'}</button>
+                <button disabled={m.busy} onClick={confirmInvoiceModal} style={{ flex: 1, padding: '0.7rem', background: 'rgba(45,74,124,0.1)', color: '#2B4C7E', border: '2px solid #2B4C7E', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>{m.busy ? 'Generating…' : proforma ? 'Generate & email proforma' : 'Generate & email invoice'}</button>
                 <button disabled={m.busy} onClick={() => setInvModal(null)} style={{ flex: 1, padding: '0.7rem', background: '#e5e7eb', color: '#1f2937', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Cancel</button>
               </div>
             </div>
@@ -4010,7 +4073,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       })()}
 
       {verifyModal && (() => {
-        const { rec: vc, payment: vp, isRenewal, problems, from: vFrom, to: vTo } = verifyModal;
+        const { rec: vc, payment: vp, isRenewal, problems, from: vFrom, to: vTo, discount: vDisc } = verifyModal;
         const row = (k, v) => <div style={{ display: 'flex', gap: '0.75rem', padding: '0.3rem 0', borderBottom: '1px solid #f3f4f6' }}><span style={{ width: '9rem', color: '#6b7280' }}>{k}</span><strong style={{ color: '#1f2937', wordBreak: 'break-all' }}>{v}</strong></div>;
         return (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
@@ -4031,6 +4094,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               {row('Seats', isRenewal ? vc.renewal.newSeats : vc.seats)}
               {isRenewal && row('Cycle', `${vc.cycle || 1} → ${(vc.cycle || 1) + 1}`)}
               {row('Amount', `₹${inr(vp.amount || 0)}`)}
+              <div style={{ padding: '0.5rem 0', borderBottom: '1px solid #f3f4f6' }}>
+                <div style={{ color: '#6b7280', marginBottom: '0.3rem' }}>Smart Card discount included in this amount (₹, before GST) - shown on the invoice</div>
+                <input type="number" min="0" value={vDisc} onChange={e => setVerifyModal({ ...verifyModal, discount: e.target.value })} placeholder="0" style={{ ...inp, padding: '0.4rem', maxWidth: '12rem' }} />
+              </div>
               {row('Mode', vp.mode || '-')}
               {row('Reference no.', vp.reference || '-')}
               {row('Submitted', vp.submittedOn ? new Date(vp.submittedOn).toLocaleString() : '-')}
@@ -4044,7 +4111,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 <button onClick={() => {
                   if (!vFrom || !vTo || vTo < vFrom) { alert('Please set a valid period for this payment.'); return; }
                   setVerifyModal(null);
-                  const adj = isRenewal ? { ...vc, renewal: { ...vc.renewal, startDate: vFrom, endDate: vTo } } : { ...vc, startDate: vFrom, endDate: vTo };
+                  const dsc = Math.max(parseFloat(vDisc) || 0, 0);
+                  const adj = isRenewal ? { ...vc, renewal: { ...vc.renewal, startDate: vFrom, endDate: vTo, payment: { ...(vc.renewal.payment || {}), discount: dsc } } } : { ...vc, startDate: vFrom, endDate: vTo, payment: { ...(vc.payment || {}), discount: dsc } };
                   verifyPayment(vc.id, null, null, adj);
                 }} style={{ flex: 1, padding: '0.7rem', background: problems.length ? 'rgba(245,166,35,0.15)' : 'rgba(13,140,79,0.12)', color: problems.length ? '#92600a' : '#059669', border: `2px solid ${problems.length ? '#F5A623' : '#059669'}`, borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>{problems.length ? 'Verify anyway' : 'Yes, verify'}</button>
                 <button onClick={() => { setVerifyModal(null); rejectPayment(vc); }} style={{ flex: 1, padding: '0.7rem', background: 'rgba(220,38,38,0.1)', color: '#dc2626', border: '2px solid #dc2626', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Reject</button>

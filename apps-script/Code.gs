@@ -119,13 +119,13 @@ function adminEmail_(body) {
   return { ok: true, sentBy: user.email };
 }
 
-function sendPlain_(to, subject, text, attachments) {
+function sendPlain_(to, subject, text, attachments, cc) {
   // The app's templates already end with "Best regards, StartupTN Team"; the signature block replaces it.
   var cleaned = text.replace(/\s*(best regards|regards|thanks)[,!]?\s*\n\s*startuptn team\s*$/i, '').replace(/\s+$/, '');
   var htmlBody = esc_(cleaned).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>').replace(/\n/g, '<br>');
   var html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#1f2937;line-height:1.5;max-width:620px">' +
     '<div>' + htmlBody + '</div><p style="margin-top:14px">Best regards,</p>' + signatureHtml_() + '</div>';
-  MailApp.sendEmail({ to: to, subject: subject, body: cleaned + '\n\nBest regards,\nStartupTN Team', htmlBody: html, name: SENDER_NAME, attachments: attachments || [] });
+  MailApp.sendEmail({ to: to, subject: subject, body: cleaned + '\n\nBest regards,\nStartupTN Team', htmlBody: html, name: SENDER_NAME, attachments: attachments || [], cc: cc || '' });
 }
 
 /* ---------------- 2. daily renewal reminders ---------------- */
@@ -709,10 +709,11 @@ function placeImage_(body, token, blob, maxW, maxH) {
 function reserveInvoiceNo_(body) {
   var admin = verifyAdmin_(body);
   if (!admin.ok) return admin;
+  var proforma = body.kind === 'proforma';
   var kind = body.kind === 'hall' ? 'Hall' : 'Co';
   var hub = String(body.hub || '');
   if (admin.hub && admin.hub !== hub) return { ok: false, error: 'you can raise invoices of the ' + admin.hub + ' hub only' };
-  if (!/^[A-Z]{2,4}$/.test(String(body.hubCode || ''))) return { ok: false, error: 'invalid hub code' };
+  if (!proforma && !/^[A-Z]{2,4}$/.test(String(body.hubCode || ''))) return { ok: false, error: 'invalid hub code' };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.date || ''))) return { ok: false, error: 'invalid invoice date' };
   var key = String(body.key || '');
   if (!key) return { ok: false, error: 'missing invoice key' };
@@ -727,6 +728,18 @@ function reserveInvoiceNo_(body) {
     var no = props.getProperty(kk);
     if (no) return { ok: true, no: no, reused: true };
     var ck = 'invseq:' + ym;
+    if (proforma) {
+      // Proforma invoices: their own series for the financial year (April - March), e.g. Prof-005/26-27
+      var yy = parseInt(body.date.slice(0, 4), 10), mm = parseInt(body.date.slice(5, 7), 10);
+      var fy0 = mm >= 4 ? yy : yy - 1;
+      var fy = String(fy0).slice(2) + '-' + String(fy0 + 1).slice(2);
+      ck = 'profseq:' + fy;
+      var pseq = (parseInt(props.getProperty(ck), 10) || 0) + 1;
+      no = 'Prof-' + ('00' + pseq).slice(-3) + '/' + fy;
+      props.setProperty(ck, String(pseq));
+      props.setProperty(kk, no);
+      return { ok: true, no: no, reused: false };
+    }
     var seq = (parseInt(props.getProperty(ck), 10) || 0) + 1;
     no = 'TAN/' + kind + '-' + body.hubCode + '/' + mon + body.date.slice(2, 4) + ('00' + seq).slice(-3);
     props.setProperty(ck, String(seq));
@@ -754,14 +767,17 @@ function sendInvoice_(body) {
   var blob = Utilities.newBlob(bytes, 'application/pdf', 'Invoice ' + String(inv.no).replace(/\//g, '-') + '.pdf');
   var subject = String(body.subject || ('Invoice ' + inv.no + ' - StartupTN')).slice(0, 250);
   var text = String(body.body || '').replace(/\{\{INVOICE_NO\}\}/g, inv.no);
-  sendPlain_(to, subject, text, [blob]);
+  // Every invoice e-mail is copied to the admin mailbox (change it with the script property INVOICE_CC; several addresses separated by commas)
+  var cc = (PropertiesService.getScriptProperties().getProperty('INVOICE_CC') || 'admin@startuptn.in').split(',')
+    .map(function (x) { return x.trim(); }).filter(function (x) { return x && x.toLowerCase() !== to.toLowerCase(); }).join(',');
+  sendPlain_(to, subject, text, [blob], cc);
 
   var registerUrl = '';
   try {
     var sh = invoiceRegister_();
     registerUrl = sh.getParent().getUrl();
     if (!body.resend && !sh.createTextFinder(inv.no).matchEntireCell(true).findNext()) {
-      sh.appendRow([inv.no, inv.date, inv.hub, inv.kind === 'hall' ? 'Hall booking' : 'Co-working', inv.bookingId, inv.buyer && inv.buyer.name, inv.buyer && inv.buyer.gstin,
+      sh.appendRow([inv.no, inv.date, inv.hub, (inv.docType === 'proforma' ? 'Proforma - ' : '') + (inv.kind === 'hall' ? 'Hall booking' : 'Co-working'), inv.bookingId, inv.buyer && inv.buyer.name, inv.buyer && inv.buyer.gstin,
         inv.taxable, inv.cgst, inv.sgst, inv.igst, inv.total, to, admin.user.email]);
     }
   } catch (regErr) { Logger.log('invoice register: ' + regErr); }
