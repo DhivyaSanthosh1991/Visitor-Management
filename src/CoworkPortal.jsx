@@ -9,6 +9,7 @@ import {
   activeMembers, canAddMembers, seatsFree, canRenew, statusMeta, needsApproval, districtOf, seatsOf,
   needsDeposit, depositStatus, depositDue, depositBase, inr, refProblems } from './coworkUtils';
 import { uploadSignature, mailEnabled } from './mailer';
+import { downloadInvoice, invDate, money } from './invoice';
 
 const EMPTY_MEMBER = {
   name: '', designation: '', contactNumber: '', alternateContact: '', email: '',
@@ -143,7 +144,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
       <div style={{ background: '#FFFBEB', border: '2px solid #F5A623', borderRadius: '10px', padding: '1.5rem', marginBottom: '1.5rem' }}>
         <h3 style={{ color: '#2B4C7E', margin: '0 0 0.5rem', fontWeight: '700' }}>🔒 Pay your security deposit</h3>
         <p style={{ color: '#6b7280', fontSize: '0.9rem', margin: '0 0 0.75rem' }}>
-          Your booking is longer than 3 months, so a co-working space sub-lease agreement applies. It needs an interest-free, refundable security deposit of two months' rent (₹{inr(depositBase(rec))}) plus 18% GST, i.e. <strong>₹{inr(depositDue(rec))}</strong>. {PAYMENT_INSTRUCTIONS.split('.')[0]}. Enter the transaction details below.
+          Your booking is longer than 3 months, so a co-working space sub-lease agreement applies. It needs an interest-free, refundable security deposit of two months' rent, i.e. <strong>₹{inr(depositDue(rec))}</strong>. No GST is charged on the deposit because it is refundable. {PAYMENT_INSTRUCTIONS.split('.')[0]}. Enter the transaction details below.
         </p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
           <div><label style={label}>Payment mode *</label>
@@ -359,6 +360,19 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
             <Step n={4} text="Members" done={isActive(rec) && team.length > 0} active={isActive(rec)} />
             <Step n={5} text="Renewal" done={false} active={canRenew(rec) || !!r} />
           </div>
+
+          {(rec.invoices || []).length > 0 && (
+            <details style={{ marginBottom: '1rem', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.6rem 1rem', background: '#fff' }}>
+              <summary style={{ cursor: 'pointer', color: '#2B4C7E', fontWeight: '600' }}>🧾 Your invoices ({rec.invoices.length})</summary>
+              {rec.invoices.map(i => (
+                <div key={i.no} style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', padding: '0.5rem 0', borderTop: '1px dashed #e5e7eb', fontSize: '0.9rem' }}>
+                  <strong style={{ color: '#2B4C7E' }}>{i.no}</strong>
+                  <span style={{ color: '#6b7280' }}>{invDate(i.date)} · {i.lines && i.lines[0] ? i.lines[0].title : ''} · INR {money(i.total)}</span>
+                  <button onClick={() => downloadInvoice(i)} style={{ padding: '0.25rem 0.8rem', background: 'rgba(45,74,124,0.1)', color: '#2B4C7E', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Download PDF</button>
+                </div>
+              ))}
+            </details>
+          )}
 
           {isExited(rec) && <WaitingBox text={`This membership was exited on ${rec.exitedOn || '—'}. Register a new coworking request to start again.`} />}
           {rec.status === 'rejected' && <WaitingBox text={`This request was rejected.${rec.msg ? ' Reason: ' + rec.msg : ''}`} />}

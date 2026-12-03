@@ -336,9 +336,9 @@ export const hubRate = (c) => hubInfo(districtOf(c)).rate;
 export const ratePerSeat = (c) =>
   Math.round(hubRate(c) * (smartCardOk(c) ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) * 100) / 100;
 export const monthlyRent = (c) => Math.round(ratePerSeat(c) * (parseInt(c.seats, 10) || 0) * 100) / 100;
-// Refundable deposit: two months' rent plus GST
+// Refundable deposit: two months' rent. No GST, because the deposit is refundable.
 export const depositBase = (c) => Math.round(monthlyRent(c) * AGREEMENT.DEPOSIT_MONTHS * 100) / 100;
-export const depositDue = (c) => Math.round(depositBase(c) * (1 + AGREEMENT.GST_PCT / 100) * 100) / 100;
+export const depositDue = (c) => depositBase(c);
 
 export const needsDeposit = (c) => isActive(c) && agreementTypeOf(c) === 'long';
 export const depositStatus = (c) => (c && c.deposit && c.deposit.status) || 'none'; // none | submitted | verified

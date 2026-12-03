@@ -1,0 +1,7 @@
+# Invoices - setup notes
+
+1. Apps Script: paste the new `apps-script/Code.gs` and **Deploy > Manage deployments > Edit > New version** (the web app URL stays the same).
+2. Invoice register: nothing to set up. The first invoice creates a Google Sheet called **StartupTN Invoice Register** in the workspace account's Drive (inside the agreements folder if one is set) and every invoice is added as a row (number, date, hub, buyer, GSTIN, taxable, CGST/SGST/IGST, total). Its ID is kept in the script property `INVOICE_REGISTER_ID`.
+3. Numbers: `TAN/Co-CHN/Dec26001` for co-working, `TAN/Hall-CBE/Dec26002` for halls (month, 2-digit year, 3-digit running number). One running number per month for all hubs and both kinds; it starts again at 001 each month. The counter is kept in the Apps Script (Script properties `invseq:YYYY-MM`), so two admins can never get the same number.
+4. Hub codes are in `src/invoice.js` (`HUB_CODES`). Seller and bank details are in `INVOICE` in the same file (printed on every invoice). `HSN_SAC` is blank as on the template.
+5. When invoices are made: co-working - automatically when a rent payment (first or renewal) is verified or recorded. The amount paid is taken as including 18% GST. The security deposit is refundable and carries no GST, so it gets no tax invoice; hall - the admin enters the charge with "Generate invoice" on an approved booking. Each invoice is saved on the booking, e-mailed as a PDF to the registered address, and can be downloaded from the "Invoice" tab (Booking ID + registered email) or from the co-working portal.

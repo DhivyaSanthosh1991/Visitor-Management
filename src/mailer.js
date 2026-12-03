@@ -113,3 +113,23 @@ export const getSignatures = async (firebaseId) => {
     return await res.json();
   } catch (err) { return { ok: false, error: err.message || 'network error' }; }
 };
+
+// ---- Invoices (admin / hub manager) ----
+const adminCall = async (payload) => {
+  if (!mailEnabled) return { ok: false, error: 'The Google Workspace mailer is not configured (VITE_MAIL_WEBAPP_URL / VITE_MAIL_SECRET).' };
+  try {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, error: 'please sign in again' };
+    const idToken = await user.getIdToken();
+    const res = await fetch(URL_, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ secret: SECRET, idToken, ...payload }) });
+    const data = await res.json();
+    return data && data.ok ? data : { ok: false, error: (data && data.error) || 'unknown error' };
+  } catch (err) {
+    return { ok: false, error: err.message || 'network error' };
+  }
+};
+// Next running invoice number, e.g. TAN/Co-CHN/Dec001 (same key -> same number)
+export const reserveInvoiceNo = ({ key, kind, hub, hubCode, date }) => adminCall({ action: 'reserveInvoiceNo', key, kind, hub, hubCode, date });
+// E-mails the invoice PDF to the registered address
+export const sendInvoiceMail = ({ collection, firebaseId, invoiceNo, pdfBase64, to, subject, body, resend }) =>
+  adminCall({ action: 'sendInvoice', collection, firebaseId, invoiceNo, pdfBase64, to, subject, body, resend: !!resend });

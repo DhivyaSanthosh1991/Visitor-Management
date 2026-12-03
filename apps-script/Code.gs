@@ -30,6 +30,8 @@ function doPost(e) {
     if (body.action === 'adminEmail') return json_(adminEmail_(body));
     if (body.action === 'issueAgreement') return json_(issueAgreement_(body));
     if (body.action === 'sendSignedAgreement') return json_(sendSignedAgreement_(body));
+    if (body.action === 'reserveInvoiceNo') return json_(reserveInvoiceNo_(body));
+    if (body.action === 'sendInvoice') return json_(sendInvoice_(body));
     if (body.action === 'checkSmartCard') return json_(checkSmartCard_(body));
     if (body.action === 'uploadSignature') return json_(uploadSignature_(body));
     if (body.action === 'getSignatures') return json_(getSignatures_(body));
@@ -693,4 +695,95 @@ function placeImage_(body, token, blob, maxW, maxH) {
     }
     r = body.findText(pattern);
   }
+}
+
+
+/* ---------------- 4. invoices ----------------
+ * reserveInvoiceNo : gives the next running number for the month, e.g. TAN/Co-CHN/Dec26001, TAN/Hall-CBE/Dec26002.
+ *                    One counter per month shared by every hub and both kinds (Co = co-working, Hall = hall booking).
+ *                    The same key (booking + purpose) always returns the same number, so a retry never burns a number.
+ * sendInvoice      : e-mails the invoice PDF (drawn by the app) to the registered address and adds a row to the
+ *                    'StartupTN Invoice Register' Google Sheet (created automatically on the first invoice; its ID is
+ *                    kept in the INVOICE_REGISTER_ID script property, and it is put in the agreements folder if one is set).
+ */
+function reserveInvoiceNo_(body) {
+  var admin = verifyAdmin_(body);
+  if (!admin.ok) return admin;
+  var kind = body.kind === 'hall' ? 'Hall' : 'Co';
+  var hub = String(body.hub || '');
+  if (admin.hub && admin.hub !== hub) return { ok: false, error: 'you can raise invoices of the ' + admin.hub + ' hub only' };
+  if (!/^[A-Z]{2,4}$/.test(String(body.hubCode || ''))) return { ok: false, error: 'invalid hub code' };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.date || ''))) return { ok: false, error: 'invalid invoice date' };
+  var key = String(body.key || '');
+  if (!key) return { ok: false, error: 'missing invoice key' };
+  var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var ym = body.date.slice(0, 7);
+  var mon = MON[parseInt(body.date.slice(5, 7), 10) - 1];
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var kk = 'invkey:' + key;
+    var no = props.getProperty(kk);
+    if (no) return { ok: true, no: no, reused: true };
+    var ck = 'invseq:' + ym;
+    var seq = (parseInt(props.getProperty(ck), 10) || 0) + 1;
+    no = 'TAN/' + kind + '-' + body.hubCode + '/' + mon + body.date.slice(2, 4) + ('00' + seq).slice(-3);
+    props.setProperty(ck, String(seq));
+    props.setProperty(kk, no);
+    return { ok: true, no: no, reused: false };
+  } finally { lock.releaseLock(); }
+}
+
+function sendInvoice_(body) {
+  var admin = verifyAdmin_(body);
+  if (!admin.ok) return admin;
+  var coll = body.collection === 'bookings' ? 'bookings' : 'coworking';
+  var rec = getDoc_(coll, body.firebaseId);
+  if (!rec) return { ok: false, error: 'booking not found' };
+  var dist = rec.district || 'Chennai';
+  if (admin.hub && admin.hub !== dist) return { ok: false, error: 'you can handle invoices of the ' + admin.hub + ' hub only' };
+  var inv = (rec.invoices || []).filter(function (i) { return i.no === body.invoiceNo; })[0];
+  if (!inv) return { ok: false, error: 'this invoice number is not saved on the booking' };
+  var to = String(body.to || rec.email || '').trim();
+  if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(to)) return { ok: false, error: 'invalid recipient address' };
+  var bytes;
+  try { bytes = Utilities.base64Decode(String(body.pdfBase64 || '')); } catch (e) { return { ok: false, error: 'the PDF could not be read' }; }
+  if (bytes.length < 1000 || bytes.length > 5 * 1024 * 1024) return { ok: false, error: 'the PDF size is not valid' };
+  if (String.fromCharCode(bytes[0] & 255, bytes[1] & 255, bytes[2] & 255, bytes[3] & 255) !== '%PDF') return { ok: false, error: 'this is not a PDF file' };
+  var blob = Utilities.newBlob(bytes, 'application/pdf', 'Invoice ' + String(inv.no).replace(/\//g, '-') + '.pdf');
+  var subject = String(body.subject || ('Invoice ' + inv.no + ' - StartupTN')).slice(0, 250);
+  var text = String(body.body || '').replace(/\{\{INVOICE_NO\}\}/g, inv.no);
+  sendPlain_(to, subject, text, [blob]);
+
+  var registerUrl = '';
+  try {
+    var sh = invoiceRegister_();
+    registerUrl = sh.getParent().getUrl();
+    if (!body.resend && !sh.createTextFinder(inv.no).matchEntireCell(true).findNext()) {
+      sh.appendRow([inv.no, inv.date, inv.hub, inv.kind === 'hall' ? 'Hall booking' : 'Co-working', inv.bookingId, inv.buyer && inv.buyer.name, inv.buyer && inv.buyer.gstin,
+        inv.taxable, inv.cgst, inv.sgst, inv.igst, inv.total, to, admin.user.email]);
+    }
+  } catch (regErr) { Logger.log('invoice register: ' + regErr); }
+  return { ok: true, to: to, registerUrl: registerUrl };
+}
+
+/** The invoice register sheet: opened from INVOICE_REGISTER_ID, or created the first time. */
+function invoiceRegister_() {
+  var props = PropertiesService.getScriptProperties();
+  var rid = props.getProperty('INVOICE_REGISTER_ID');
+  var ss;
+  if (rid) ss = SpreadsheetApp.openById(rid);
+  else {
+    ss = SpreadsheetApp.create('StartupTN Invoice Register');
+    props.setProperty('INVOICE_REGISTER_ID', ss.getId());
+    var folderId = props.getProperty('AGREEMENTS_FOLDER_ID');
+    if (folderId) { try { DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFolderById(folderId)); } catch (e) { Logger.log('move register: ' + e); } }
+  }
+  var sh = ss.getSheets()[0];
+  if (!sh.getRange(1, 1).getValue()) {
+    sh.getRange(1, 1, 1, 14).setValues([['Invoice No', 'Date', 'Hub', 'Type', 'Booking ID', 'Buyer', 'GSTIN', 'Taxable (INR)', 'CGST', 'SGST', 'IGST', 'Total (INR)', 'Emailed to', 'Issued by']]).setFontWeight('bold').setBackground('#DBEAFE');
+    sh.setFrozenRows(1);
+  }
+  return sh;
 }
