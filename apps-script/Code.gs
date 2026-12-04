@@ -600,6 +600,12 @@ function checkSmartCard_(body) {
   var name = String(body.name || '').trim();
   if (!/^STN\d{4,7}$/.test(card)) return { ok: true, status: 'notfound', reason: 'format' };
   if (!name) return { ok: false, error: 'company name missing' };
+  // The check is public (the booking forms use it while the person types), so limit how often it can be called
+  var cache = CacheService.getScriptCache();
+  var rk = 'sc:' + Math.floor(Date.now() / 60000);
+  var used = parseInt(cache.get(rk), 10) || 0;
+  if (used >= 150) return { ok: false, error: 'busy, try again in a minute' };
+  cache.put(rk, String(used + 1), 120);
   var id = PropertiesService.getScriptProperties().getProperty('SMARTCARD_SHEET_ID');
   if (!id) return { ok: false, error: 'SMARTCARD_SHEET_ID script property is not set' };
   var sh = SpreadsheetApp.openById(id).getSheets()[0];
@@ -609,7 +615,12 @@ function checkSmartCard_(body) {
   if (!hit) return { ok: true, status: 'notfound' };
   var registered = String(sh.getRange(hit.getRow(), 2).getValue());
   var score = nameScore_(name, registered);
-  return { ok: true, status: score >= SMARTCARD_MATCH ? 'verified' : 'mismatch', score: Math.round(score * 100) };
+  var verified = score >= SMARTCARD_MATCH;
+  // Column D of the sheet says "DPIIT Startup" or "Non DPIIT Startup"; only DPIIT startups get the concession
+  var kind = String(sh.getRange(hit.getRow(), 4).getValue());
+  var out = { ok: true, status: verified ? 'verified' : 'mismatch', score: Math.round(score * 100) };
+  if (verified) out.dpiit = !/^\s*non/i.test(kind);
+  return out;
 }
 
 /** Run once: builds the Smart Card Sheet from smartcards.csv (in the agreements Drive folder). */

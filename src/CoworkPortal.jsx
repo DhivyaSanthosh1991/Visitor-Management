@@ -105,7 +105,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
         <div><label style={label}>Payment mode *</label>
           <select value={payForm.mode} onChange={e => setPayForm({ ...payForm, mode: e.target.value })} style={inp}>
             {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}</select></div>
-        <div><label style={label}>Transaction / Reference No. *</label>
+        <div><label style={label}>Transaction / Reference No(s). * <span style={{ fontWeight: 400, color: '#6b7280' }}>(paid in parts? enter every reference, separated by commas)</span></label>
           <input type="text" value={payForm.reference} onChange={e => setPayForm({ ...payForm, reference: e.target.value })} style={inp} /></div>
         <div><label style={label}>Payment is for the period - from *</label>
           <input type="date" max="2100-12-31" value={payForm.periodFrom || (target === 'renewal' ? rec.renewal.startDate : rec.startDate) || ''} onChange={e => setPayForm({ ...payForm, periodFrom: e.target.value })} style={inp} /></div>
@@ -150,7 +150,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
           <div><label style={label}>Payment mode *</label>
             <select value={depForm.mode} onChange={e => setDepForm({ ...depForm, mode: e.target.value })} style={inp}>
               {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}</select></div>
-          <div><label style={label}>Transaction / Reference No. *</label>
+          <div><label style={label}>Transaction / Reference No(s). * <span style={{ fontWeight: 400, color: '#6b7280' }}>(paid in parts? enter every reference, separated by commas)</span></label>
             <input type="text" value={depForm.reference} onChange={e => setDepForm({ ...depForm, reference: e.target.value })} style={inp} /></div>
         </div>
         <button disabled={busy} onClick={submitDeposit} style={{ ...btn, marginTop: '1rem', background: '#F5A623' }}>Submit Deposit Details (₹{inr(depositDue(rec))})</button>

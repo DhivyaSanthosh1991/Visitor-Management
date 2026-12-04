@@ -11,3 +11,11 @@
 - The verify-payment box and the offline-payment prompt have a "Smart Card discount (₹, before GST)" field. It is suggested as 20% of the rent when the Smart Card is verified, and can be changed or left blank. It can also be edited later under Edit > Payment, cycle & renewal history. The tax invoice then shows the rent, "Less: DISCOUNT ALLOWED 20 %", SGST, CGST (as in the APK Chemicals invoice).
 - Proforma invoices: the "📄 Proforma invoice" button on a co-working card, and "📄 Proforma" on a pending or approved hall booking. Numbering is its own series per financial year, e.g. `Prof-005/26-27` (restarts each 1 April). Layout follows the TNSDC proforma. The due date defaults to 7 days (`dueDays` in `src/invoice.js`). Terms, bank branch and SAC 998596 are in the `INVOICE` block of `src/invoice.js`.
 - A proforma is saved on the booking like an invoice, emailed (with the copy to admin) and downloadable with the Booking ID; it is marked "Proforma" in all lists. It is not a tax invoice: the tax invoice is still raised when the payment is verified.
+
+## Smart Card check
+- Smart Card number is checked live on the hall and co-working forms (DPIIT / non-DPIIT / not found). Concession applies only to verified DPIIT cards. Older records show "not verified": press "Check now".
+- Redeploy Code.gs as a NEW VERSION.
+
+## Co-working invoice dialog and part payments
+- Co-working "Generate invoice" opens the same dialog as halls (prefilled from the verified payment, discount and reference(s) when paid).
+- A payment made in parts: enter every reference number in the one Reference field, separated by commas. Each is checked for duplicates and all appear on the invoice.

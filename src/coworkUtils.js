@@ -331,7 +331,9 @@ export const termText = (startDate, endDate) => {
 
 export const hasSmartCard = (c) => !!(c && String(c.smartCard || '').trim());
 // The concession applies only to Smart Cards whose number matched the company name
-export const smartCardOk = (c) => hasSmartCard(c) && !!(c.smartCardCheck && c.smartCardCheck.status === 'verified');
+// Cards checked before the DPIIT column was read have no `dpiit` flag and stay eligible until they are re-checked.
+export const smartCardOk = (c) => hasSmartCard(c) && !!(c.smartCardCheck && c.smartCardCheck.status === 'verified' && c.smartCardCheck.dpiit !== false);
+export const smartCardNonDpiit = (c) => hasSmartCard(c) && !!(c.smartCardCheck && c.smartCardCheck.status === 'verified' && c.smartCardCheck.dpiit === false);
 export const hubRate = (c) => hubInfo(districtOf(c)).rate;
 export const ratePerSeat = (c) =>
   Math.round(hubRate(c) * (smartCardOk(c) ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) * 100) / 100;
@@ -350,11 +352,13 @@ export const inr = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFracti
 
 // ---------- Payment reference checks & pulling back a verification ----------
 export const normRef = (s) => String(s || '').toLowerCase().replace(/[\s\-_/]/g, '');
+// A payment made in parts has several reference numbers, typed with commas, semicolons, "&", "+" or new lines
+export const splitRefs = (s) => String(s || '').split(/[,;&+\n]+/).map(x => x.trim()).filter(Boolean);
 
 // Every reference number a record has ever used (initial, renewal, earlier cycles, deposit)
 export const refsOf = (c) => {
   const out = [];
-  const add = (p, label) => { if (p && p.reference) out.push({ ref: p.reference, label }); };
+  const add = (p, label) => { if (p && p.reference) splitRefs(p.reference).forEach(r => out.push({ ref: r, label })); };
   add(c.payment, c.renewal ? `cycle ${c.cycle || 1} payment` : 'current payment');
   add(c.renewal && c.renewal.payment, 'pending renewal payment');
   (c.history || []).forEach(h => add(h.payment, `cycle ${h.cycle} payment`));
@@ -365,16 +369,22 @@ export const refsOf = (c) => {
 // Reasons a reference number looks wrong: it is a Coworking ID, or already used somewhere else.
 // `skipLabel` leaves out the payment being checked (the one the reference itself came from).
 export const refProblems = (records, rec, ref, skipLabel = null) => {
-  const n = normRef(ref);
-  if (!n) return [];
+  const list = splitRefs(ref);
   const out = [];
-  if (records.some(r => normRef(r.id) === n))
-    out.push(`"${ref}" is a Coworking ID${normRef(rec.id) === n ? ' (their own)' : ''}, not a bank / UPI transaction number.`);
-  records.forEach(r => refsOf(r).forEach(x => {
-    if (normRef(x.ref) !== n) return;
-    if (r.firebaseId === rec.firebaseId && x.label === skipLabel) return;
-    out.push(`Already used by ${r.company || r.name} (${r.id}) for ${x.label}.`);
-  }));
+  const seen = new Set();
+  list.forEach(one => {
+    const n = normRef(one);
+    if (!n) return;
+    if (seen.has(n)) { out.push(`"${one}" is entered more than once.`); return; }
+    seen.add(n);
+    if (records.some(r => normRef(r.id) === n))
+      out.push(`"${one}" is a Booking / Coworking ID${normRef(rec.id) === n ? ' (their own)' : ''}, not a bank / UPI transaction number.`);
+    records.forEach(r => refsOf(r).forEach(x => {
+      if (normRef(x.ref) !== n) return;
+      if (r.firebaseId === rec.firebaseId && x.label === skipLabel) return;
+      out.push(`"${one}" is already used by ${r.company || r.organization || r.name || r.organizerName} (${r.id}) for ${x.label}.`);
+    }));
+  });
   return out;
 };
 

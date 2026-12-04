@@ -157,7 +157,7 @@ export const makeInvoicePdf = async (inv) => {
   doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(invDate(inv.date), 159, 26.5);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(8);
   doc.text('Reference No. & Date.', 118, 35);
-  if (inv.paymentRef) { doc.setFontSize(7.5); doc.text(doc.splitTextToSize(String(inv.paymentRef), 37).slice(0, 2), 118, 38.6); }
+  if (inv.paymentRef) { const pr = String(inv.paymentRef); doc.setFontSize(pr.length > 40 ? 5.8 : 7.5); doc.text(doc.splitTextToSize(pr, 38).slice(0, 2), 118, 38.6); }
   doc.setFontSize(8); doc.text('Other References', 159, 35);
   doc.setFontSize(7.5); doc.text(doc.splitTextToSize(`Booking ID: ${inv.bookingId}`, 37).slice(0, 2), 159, 38.6);
 
