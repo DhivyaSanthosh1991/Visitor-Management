@@ -720,6 +720,7 @@ function placeImage_(body, token, blob, maxW, maxH) {
 function reserveInvoiceNo_(body) {
   var admin = verifyAdmin_(body);
   if (!admin.ok) return admin;
+  if (admin.hub) return { ok: false, error: 'only the admin can generate invoices' };
   var proforma = body.kind === 'proforma';
   var kind = body.kind === 'hall' ? 'Hall' : 'Co';
   var hub = String(body.hub || '');
@@ -752,7 +753,12 @@ function reserveInvoiceNo_(body) {
       return { ok: true, no: no, reused: false };
     }
     var seq = (parseInt(props.getProperty(ck), 10) || 0) + 1;
-    no = 'TAN/' + kind + '-' + body.hubCode + '/' + mon + body.date.slice(2, 4) + ('00' + seq).slice(-3);
+    if (body.date >= '2027-01-01') {
+      // From January 2027: one running series for hall bookings and co-working, e.g. Co-CHN/JAN27001
+      no = 'Co-' + body.hubCode + '/' + mon.toUpperCase() + body.date.slice(2, 4) + ('00' + seq).slice(-3);
+    } else {
+      no = 'TAN/' + kind + '-' + body.hubCode + '/' + mon + body.date.slice(2, 4) + ('00' + seq).slice(-3);
+    }
     props.setProperty(ck, String(seq));
     props.setProperty(kk, no);
     return { ok: true, no: no, reused: false };
@@ -762,6 +768,7 @@ function reserveInvoiceNo_(body) {
 function sendInvoice_(body) {
   var admin = verifyAdmin_(body);
   if (!admin.ok) return admin;
+  if (admin.hub) return { ok: false, error: 'only the admin can send invoices' };
   var coll = body.collection === 'bookings' ? 'bookings' : 'coworking';
   var rec = getDoc_(coll, body.firebaseId);
   if (!rec) return { ok: false, error: 'booking not found' };
@@ -786,10 +793,14 @@ function sendInvoice_(body) {
   var registerUrl = '';
   try {
     var sh = invoiceRegister_();
+    // Service details for the register: line 1 of the invoice = what, line 2 = date / period (seat period or hall date and time)
+    var l0 = (inv.lines && inv.lines[0]) || {}, d0 = l0.details || [];
+    var service = { what: [l0.title || '', d0[0] || ''].filter(String).join(' - '), period: d0[1] || '' };
     registerUrl = sh.getParent().getUrl();
     if (!body.resend && !sh.createTextFinder(inv.no).matchEntireCell(true).findNext()) {
       sh.appendRow([inv.no, inv.date, inv.hub, (inv.docType === 'proforma' ? 'Proforma - ' : '') + (inv.kind === 'hall' ? 'Hall booking' : 'Co-working'), inv.bookingId, inv.buyer && inv.buyer.name, inv.buyer && inv.buyer.gstin,
-        inv.taxable, inv.cgst, inv.sgst, inv.igst, inv.total, to, admin.user.email]);
+        inv.taxable, inv.cgst, inv.sgst, inv.igst, inv.total, to, admin.user.email,
+        service.period, service.what, inv.gross, inv.discount || 0, inv.paymentRef || '']);
     }
   } catch (regErr) { Logger.log('invoice register: ' + regErr); }
   return { ok: true, to: to, registerUrl: registerUrl };
@@ -808,8 +819,12 @@ function invoiceRegister_() {
     if (folderId) { try { DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFolderById(folderId)); } catch (e) { Logger.log('move register: ' + e); } }
   }
   var sh = ss.getSheets()[0];
+  // Columns added later: service period etc. (also added to a register that already exists)
+  if (sh.getRange(1, 1).getValue() && !sh.getRange(1, 15).getValue()) {
+    sh.getRange(1, 15, 1, 5).setValues([['Service date / period', 'Service', 'Charge before discount (INR)', 'Discount (INR)', 'Payment ref']]).setFontWeight('bold').setBackground('#DBEAFE');
+  }
   if (!sh.getRange(1, 1).getValue()) {
-    sh.getRange(1, 1, 1, 14).setValues([['Invoice No', 'Date', 'Hub', 'Type', 'Booking ID', 'Buyer', 'GSTIN', 'Taxable (INR)', 'CGST', 'SGST', 'IGST', 'Total (INR)', 'Emailed to', 'Issued by']]).setFontWeight('bold').setBackground('#DBEAFE');
+    sh.getRange(1, 1, 1, 19).setValues([['Invoice No', 'Date', 'Hub', 'Type', 'Booking ID', 'Buyer', 'GSTIN', 'Taxable (INR)', 'CGST', 'SGST', 'IGST', 'Total (INR)', 'Emailed to', 'Issued by', 'Service date / period', 'Service', 'Charge before discount (INR)', 'Discount (INR)', 'Payment ref']]).setFontWeight('bold').setBackground('#DBEAFE');
     sh.setFrozenRows(1);
   }
   return sh;
