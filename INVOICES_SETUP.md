@@ -19,3 +19,19 @@
 ## Co-working invoice dialog and part payments
 - Co-working "Generate invoice" opens the same dialog as halls (prefilled from the verified payment, discount and reference(s) when paid).
 - A payment made in parts: enter every reference number in the one Reference field, separated by commas. Each is checked for duplicates and all appear on the invoice.
+
+## From January 2027
+- Invoice numbers: one running series for hall bookings and co-working, per month and per hub code: Co-CHN/JAN27001, Co-CBE/JAN27002, ... resets each month (FEB27001). December 2026 keeps the old TAN/... format. Proforma numbers are unchanged.
+- Only the admin can generate, resend or send invoices and proformas (buttons are hidden for hub managers, and Code.gs refuses hub-manager requests). Hub managers only record the payment details.
+- Admin sees a highlighted "Generate invoice" tag on co-working companies and hall groups whose paid booking has no invoice yet (only bookings paid / held on or after 1 Jan 2027). Also a filter box (co-working) and a status option (hall).
+- Redeploy Code.gs as a NEW VERSION.
+
+## Second admin login (admin@startuptn.in)
+Firebase console > Authentication > Users > Add user (email + password). Anyone who is not listed in the hubManagers collection is a full admin.
+
+## Hall booking payment and register columns
+- Approved hall bookings have "Record payment" (amount incl. GST, date, mode, reference, Smart Card discount). Hub managers can record it; only the admin generates the invoice, whose dialog is pre-filled from the payment. From 1 Jan 2027 the "Generate invoice" flag for halls appears only after the payment is recorded.
+- Invoice register sheet gets 5 more columns at the end: Service date / period, Service, Charge before discount, Discount, Payment ref (added automatically to the existing sheet on the next invoice).
+
+## Invoices are never sent automatically
+Verifying or recording a payment no longer creates or emails an invoice. The admin opens the card's "Generate invoice" button, checks the details and presses "Generate & send invoice"; only then is the number reserved and the PDF emailed.

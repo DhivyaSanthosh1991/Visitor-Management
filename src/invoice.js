@@ -43,6 +43,8 @@ export const monthAbbr = (iso) => MON[parseInt(String(iso).slice(5, 7), 10) - 1]
 // Financial year label used in proforma numbers: 2026-11-11 -> 26-27, 2027-02-01 -> 26-27
 export const fyOf = (iso) => { const y = parseInt(String(iso).slice(0, 4), 10), m = parseInt(String(iso).slice(5, 7), 10); const a = m >= 4 ? y : y - 1; return `${String(a).slice(2)}-${String(a + 1).slice(2)}`; };
 export const addDaysIso = (iso, n) => { const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+// From this date invoices use the new continuous numbering and admins get the "Generate invoice" flag
+export const INVOICE_START = '2027-01-01';
 export const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // 11-Nov-26
 export const invDate = (iso) => (iso ? `${String(iso).slice(8, 10)}-${monthAbbr(iso)}-${String(iso).slice(2, 4)}` : '');
