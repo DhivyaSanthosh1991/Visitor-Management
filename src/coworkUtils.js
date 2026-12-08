@@ -309,6 +309,10 @@ export const addMonthsStr = (dateStr, n) => {
   return toDateStr(d);
 };
 
+// A period always runs from a day to the day before the same day next month: 7 Dec -> 6 Jan, 30 Jan -> 27 Feb (short month), 9 Jan -> 8 Feb
+export const monthEnd = (startDate, months = 1) => (startDate ? addDays(addMonthsStr(startDate, months), -1) : '');
+export const PERIOD_MONTHS = [1, 2, 3, 4, 5, 6, 9, 12];
+
 // 'short' when the end date falls within 3 calendar months of the start date, else 'long'
 export const agreementTypeOf = (c) => {
   if (!c || !c.startDate || !c.endDate) return 'short';

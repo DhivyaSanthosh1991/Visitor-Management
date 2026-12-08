@@ -5,7 +5,7 @@ import {
 } from './firebaseUtils';
 import {
   PAYMENT_INSTRUCTIONS, PAYMENT_MODES,
-  addDays, daysUntil, formatDate, isActive, isPaid, isExited,
+  addDays, monthEnd, PERIOD_MONTHS, daysUntil, formatDate, isActive, isPaid, isExited,
   activeMembers, canAddMembers, seatsFree, canRenew, statusMeta, needsApproval, districtOf, seatsOf,
   needsDeposit, depositStatus, depositDue, depositBase, inr, refProblems } from './coworkUtils';
 import { uploadSignature, mailEnabled } from './mailer';
@@ -250,7 +250,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   const openRenew = () => {
     setRenewForm({
       decision: 'continue',
-      startDate: addDays(rec.endDate, 1), endDate: '',
+      startDate: addDays(rec.endDate, 1), months: 1, endDate: monthEnd(addDays(rec.endDate, 1), 1),
       removeIds: [], addCount: 0, release: 0
     });
     setView('renew');
@@ -500,9 +500,11 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
             <div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
                 <div><label style={label}>New Start Date *</label>
-                  <input type="date" max="2100-12-31" min={addDays(rec.endDate, 1)} value={renewForm.startDate} onChange={e => setRenewForm({ ...renewForm, startDate: e.target.value })} required style={inp} /></div>
+                  <input type="date" max="2100-12-31" min={addDays(rec.endDate, 1)} value={renewForm.startDate} onChange={e => setRenewForm({ ...renewForm, startDate: e.target.value, endDate: monthEnd(e.target.value, renewForm.months || 1) })} required style={inp} /></div>
+                <div><label style={label}>Months *</label>
+                  <select value={renewForm.months || 1} onChange={e => setRenewForm({ ...renewForm, months: parseInt(e.target.value, 10), endDate: monthEnd(renewForm.startDate, parseInt(e.target.value, 10)) })} style={inp}>{PERIOD_MONTHS.map(n => <option key={n} value={n}>{n} month{n > 1 ? 's' : ''}</option>)}</select></div>
                 <div><label style={label}>New End Date *</label>
-                  <input type="date" max="2100-12-31" min={renewForm.startDate} value={renewForm.endDate} onChange={e => setRenewForm({ ...renewForm, endDate: e.target.value })} required style={inp} /></div>
+                  <input type="date" value={renewForm.endDate} readOnly style={{ ...inp, background: '#f3f4f6' }} /></div>
                 <div><label style={label}>Additional members joining *</label>
                   <input type="number" min="0" value={renewForm.addCount} onChange={e => setRenewForm({ ...renewForm, addCount: e.target.value })} required style={inp} /></div>
                 {seatsFree(rec, members) > 0 && (

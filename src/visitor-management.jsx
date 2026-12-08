@@ -13,7 +13,7 @@ import {
   daysUntil, formatDate, needsReminder, applyRenewal, statusMeta, isActive, isPaid, needsApproval,
   companyKey, monthKeyOf, monthLabel, latestActivity, hallDateInfo, RENEWAL_WINDOW_DAYS,
   DISTRICTS, CLOSED_HUBS, coworkDistricts, hallDistrict, hallLabel, HALL_KINDS, REGIONAL_HALLS, districtOf, seatsOf, seatPoolOf, seatOccupancy, vacantSeats, holdsSeats, planInitialSeats,
-  AGREEMENT, agreementTypeOf, termText, hasSmartCard, smartCardNonDpiit, ratePerSeat, monthlyRent, depositDue, needsDeposit, depositStatus,
+  PAYMENT_MODES, monthEnd, PERIOD_MONTHS, AGREEMENT, agreementTypeOf, termText, hasSmartCard, smartCardNonDpiit, ratePerSeat, monthlyRent, depositDue, needsDeposit, depositStatus,
   agreementsOf, agreementForCycle, inr, smartCardOk
 , refProblems, canPullBack, pullBackVerification, normRef, normDistrict, hubInfo, hubRate
 } from './coworkUtils';
@@ -47,6 +47,7 @@ const VisitorManagementSystem = () => {
   const [verifyModal, setVerifyModal] = useState(null);
   const [swapModal, setSwapModal] = useState(null);
   const [invModal, setInvModal] = useState(null);
+  const [cMonths, setCMonths] = useState(1);
   const [hallPay, setHallPay] = useState(null);
   const [invLookup, setInvLookup] = useState({ id: '', email: '', found: null, error: '', busy: false });
   const [invBusy, setInvBusy] = useState('');
@@ -2402,21 +2403,20 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           type="date" max="2100-12-31" 
           value={cForm.startDate}
           min={getTodayDate()}
-          onChange={(e) => setCForm({...cForm, startDate: e.target.value, endDate: cForm.endDate && cForm.endDate < e.target.value ? '' : cForm.endDate})}
+          onChange={(e) => setCForm({...cForm, startDate: e.target.value, endDate: monthEnd(e.target.value, cMonths)})}
           required
           style={inp}
         />
       </div>
       <div>
-        <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>End Date *</label>
-        <input 
-          type="date" max="2100-12-31" 
-          value={cForm.endDate}
-          min={cForm.startDate || getTodayDate()}
-          onChange={(e) => setCForm({...cForm, endDate: e.target.value})}
-          required
-          style={inp}
-        />
+        <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Period *</label>
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <select value={cMonths} onChange={(e) => { const n = parseInt(e.target.value, 10); setCMonths(n); setCForm({ ...cForm, endDate: monthEnd(cForm.startDate, n) }); }} style={{ ...inp, maxWidth: '9rem' }}>
+            {PERIOD_MONTHS.map(n => <option key={n} value={n}>{n} month{n > 1 ? 's' : ''}</option>)}
+          </select>
+          <input type="date" value={cForm.endDate} readOnly required placeholder="End date" style={{ ...inp, background: '#f3f4f6' }} />
+        </div>
+        <p style={{ margin: '0.3rem 0 0', color: '#6b7280', fontSize: '0.8rem' }}>Ends the day before the same date next month (e.g. 7 Dec to 6 Jan).</p>
       </div>
       <div style={{ gridColumn: '1 / -1' }}>
         <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Purpose *</label>
@@ -3151,6 +3151,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                     <option value="unpaid">Unpaid</option><option value="submitted">Submitted</option>
                   </select></div>
                 <div><label style={lab}>Amount (₹)</label><input type="number" value={r.payment?.amount ?? ''} onChange={e => setRenPay('amount', e.target.value)} style={sm} /></div>
+                <div><label style={lab}>Mode</label><input type="text" value={r.payment?.mode || ''} onChange={e => setRenPay('mode', e.target.value)} placeholder="NEFT / UPI / Cash" style={sm} /></div>
                 <div><label style={lab}>Reference no(s). (comma-separated if paid in parts)</label><input type="text" value={r.payment?.reference || ''} onChange={e => setRenPay('reference', e.target.value)} style={sm} /></div>
                 <div><label style={lab}>Smart Card discount (₹, before GST)</label><input type="number" min="0" value={r.payment?.discount ?? ''} onChange={e => setRenPay('discount', e.target.value)} style={sm} /></div>
               </div>
@@ -4201,9 +4202,13 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 <div style={{ color: '#6b7280', marginBottom: '0.3rem' }}>Smart Card discount included in this amount (₹, before GST) - shown on the invoice</div>
                 <input type="number" min="0" value={vDisc} onChange={e => setVerifyModal({ ...verifyModal, discount: e.target.value })} placeholder="0" style={{ ...inp, padding: '0.4rem', maxWidth: '12rem' }} />
               </div>
-              {row('Mode', vp.mode || '-')}
+              <div style={{ padding: '0.5rem 0', borderBottom: '1px solid #f3f4f6' }}>
+                <div style={{ color: '#6b7280', marginBottom: '0.3rem' }}>Mode of payment (editable)</div>
+                <input type="text" list="pay-modes" value={verifyModal.mode ?? vp.mode ?? ''} onChange={e => setVerifyModal({ ...verifyModal, mode: e.target.value })} placeholder="e.g. NEFT / UPI / Cash" style={{ ...inp, padding: '0.4rem', maxWidth: '16rem' }} />
+                <datalist id="pay-modes">{PAYMENT_MODES.map(m => <option key={m} value={m} />)}</datalist>
+              </div>
               {row('Reference no.', vp.reference || '-')}
-              {row('Submitted', vp.submittedOn ? new Date(vp.submittedOn).toLocaleString() : '-')}
+              {row('Submitted', vp.submittedOn ? new Date(vp.submittedOn).toLocaleString() : 'Not recorded (entered by admin)')}
               {problems.length > 0 && (
                 <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'rgba(220,38,38,0.08)', border: '1px solid #dc2626', borderRadius: '8px', color: '#991b1b', fontSize: '0.9rem' }}>
                   <strong>⚠ Check this reference number</strong>
@@ -4215,7 +4220,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                   if (!vFrom || !vTo || vTo < vFrom) { alert('Please set a valid period for this payment.'); return; }
                   setVerifyModal(null);
                   const dsc = Math.max(parseFloat(vDisc) || 0, 0);
-                  const adj = isRenewal ? { ...vc, renewal: { ...vc.renewal, startDate: vFrom, endDate: vTo, payment: { ...(vc.renewal.payment || {}), discount: dsc } } } : { ...vc, startDate: vFrom, endDate: vTo, payment: { ...(vc.payment || {}), discount: dsc } };
+                  const adj = isRenewal ? { ...vc, renewal: { ...vc.renewal, startDate: vFrom, endDate: vTo, payment: { ...(vc.renewal.payment || {}), discount: dsc, mode: (verifyModal.mode ?? vp.mode ?? '').trim() } } } : { ...vc, startDate: vFrom, endDate: vTo, payment: { ...(vc.payment || {}), discount: dsc, mode: (verifyModal.mode ?? vp.mode ?? '').trim() } };
                   verifyPayment(vc.id, null, null, adj);
                 }} style={{ flex: 1, padding: '0.7rem', background: problems.length ? 'rgba(245,166,35,0.15)' : 'rgba(13,140,79,0.12)', color: problems.length ? '#92600a' : '#059669', border: `2px solid ${problems.length ? '#F5A623' : '#059669'}`, borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>{problems.length ? 'Verify anyway' : 'Yes, verify'}</button>
                 <button onClick={() => { setVerifyModal(null); rejectPayment(vc); }} style={{ flex: 1, padding: '0.7rem', background: 'rgba(220,38,38,0.1)', color: '#dc2626', border: '2px solid #dc2626', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Reject</button>
