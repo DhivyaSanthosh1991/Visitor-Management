@@ -1418,7 +1418,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       DEPOSIT_BASE: inr(c.deposit && c.deposit.amount),
       DEPOSIT_GST: '0.00', // refundable deposit: no GST
       DEPOSIT_DATE: formatDate(((c.deposit && (c.deposit.verifiedOn || (c.deposit.payment && c.deposit.payment.submittedOn))) || '').slice(0, 10)),
-      DEPOSIT_REF: `${(c.deposit && c.deposit.payment && c.deposit.payment.mode) || ''} Ref ${(c.deposit && c.deposit.payment && c.deposit.payment.reference) || ''}`.trim(),
+      DEPOSIT_REF: `${(c.deposit && c.deposit.payment && c.deposit.payment.mode) || ''} Ref ${(c.deposit && c.deposit.payment && c.deposit.payment.reference) || ''}`.trim() + ((c.deposit && c.deposit.payment && c.deposit.payment.note) ? ` (${c.deposit.payment.note})` : ''),
     });
     const haveSig = m.sig && m.sig.signature && m.sig.seal;
     if (m.useSig && !haveSig && !confirm('The company has not uploaded both signature and seal yet.\nThe agreement will be generated with blank signature/seal spaces. Continue?')) return;
@@ -3120,6 +3120,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           const r = editC.renewal;
           const setRen = (k, v) => setEditC({ ...editC, renewal: { ...r, [k]: v } });
           const setRenPay = (k, v) => setEditC({ ...editC, renewal: { ...r, payment: { ...(r.payment || {}), [k]: v } } });
+          const dep = editC.deposit || {};
+          const depPay = dep.payment || {};
+          const setDep = (k, v) => setEditC({ ...editC, deposit: { ...dep, [k]: v } });
+          const setDepPay = (k, v) => setEditC({ ...editC, deposit: { ...dep, payment: { ...depPay, [k]: v } } });
           const hist = editC.history || [];
           const setHist = (i, k, v) => setEditC({ ...editC, history: hist.map((h, j) => j === i ? { ...h, [k]: v } : h) });
           const setHistPay = (i, k, v) => setEditC({ ...editC, history: hist.map((h, j) => j === i ? { ...h, payment: { ...(h.payment || {}), [k]: v } } : h) });
@@ -3139,6 +3143,21 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               <div><label style={lab}>Reference no(s). (comma-separated if paid in parts)</label><input type="text" value={pay.reference || ''} onChange={e => setPay('reference', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Smart Card discount (₹, before GST)</label><input type="number" min="0" value={pay.discount ?? ''} onChange={e => setPay('discount', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Verified on</label><input type="text" value={pay.verifiedOn || ''} onChange={e => setPay('verifiedOn', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Payment covers from</label><input type="date" max="2100-12-31" value={pay.periodFrom || ''} onChange={e => setPay('periodFrom', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Payment covers to</label><input type="date" max="2100-12-31" value={pay.periodTo || ''} onChange={e => setPay('periodTo', e.target.value)} style={sm} /></div>
+            </div>
+            <h4 style={hd}>Security deposit (refundable, no GST)</h4>
+            <p style={{ margin: '0.25rem 0 0', color: '#6b7280', fontSize: '0.8rem' }}>Use this for a deposit paid in parts or adjusted from an earlier payment. Put every receipt in Reference(s) and explain the split in Note.</p>
+            <div style={grid}>
+              <div><label style={lab}>Status</label>
+                <select value={dep.status || 'none'} onChange={e => setDep('status', e.target.value)} style={sm}>
+                  <option value="none">None</option><option value="submitted">Submitted - awaiting verification</option><option value="verified">Received / verified</option>
+                </select></div>
+              <div><label style={lab}>Total deposit received (₹)</label><input type="number" value={dep.amount ?? ''} onChange={e => setDep('amount', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Received on</label><input type="date" max="2100-12-31" value={(dep.verifiedOn || '').slice(0, 10)} onChange={e => setDep('verifiedOn', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Mode</label><input type="text" value={depPay.mode || ''} onChange={e => setDepPay('mode', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Reference no(s). (comma-separated)</label><input type="text" value={depPay.reference || ''} onChange={e => setDepPay('reference', e.target.value)} style={sm} /></div>
+              <div style={{ gridColumn: '1 / -1' }}><label style={lab}>Note</label><input type="text" value={depPay.note || ''} onChange={e => setDepPay('note', e.target.value)} placeholder="e.g. Rs. 5,900 adjusted from the first payment + Rs. 4,100 paid on 10 Dec 2026" style={sm} /></div>
             </div>
             {r && <>
               <h4 style={hd}>Pending renewal</h4>
@@ -3178,7 +3197,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       </details>
     </div>
     <div style={{ display: 'flex', gap: '1rem' }}>
-      <button onClick={async () => { const bad = (d) => d && !/^(20\d\d|2100)-\d\d-\d\d$/.test(d); if (bad(editC.startDate) || bad(editC.endDate)) { alert('Please enter the dates with a 4-digit year, e.g. 2026.'); return; } if (editC.endDate && editC.startDate && editC.endDate < editC.startDate) { alert('End date cannot be before the start date.'); return; } try { const num = (v) => (v === '' || v === undefined || v === null || isNaN(parseFloat(v))) ? null : parseFloat(v); const cleanPay = (p) => { if (!p) return null; const o = { ...p, amount: num(p.amount) }; Object.keys(o).forEach(k => { if (o[k] === undefined || o[k] === '') delete o[k]; }); return Object.keys(o).length && (o.amount !== null || o.reference) ? o : null; }; editC.cycle = Math.max(1, parseInt(editC.cycle, 10) || 1); if (editC.payment !== undefined) editC.payment = cleanPay(editC.payment); if (editC.renewal) { if (bad(editC.renewal.startDate) || bad(editC.renewal.endDate)) { alert('Please check the renewal dates (4-digit year).'); return; } editC.renewal = { ...editC.renewal, payment: cleanPay(editC.renewal.payment) }; } editC.history = (editC.history || []).map(h => ({ ...h, cycle: parseInt(h.cycle, 10) || 0, payment: cleanPay(h.payment) })); if (!editC.paymentStatus) delete editC.paymentStatus; const orig = coworking.find(x => x.firebaseId === editC.firebaseId); if (orig && String(orig.smartCard || '').trim() !== String(editC.smartCard || '').trim()) editC.smartCardCheck = null; await updateCoworkingFirebase(editC.firebaseId, editC); setCoworking(coworking.map(x => x.firebaseId === editC.firebaseId ? editC : x)); setEditC(null); setTab('admin-c'); alert('Coworking request updated!'); } catch(e) { alert('Error updating!'); } }} style={{ ...btn, flex: 1 }}>Save Changes</button>
+      <button onClick={async () => { const bad = (d) => d && !/^(20\d\d|2100)-\d\d-\d\d$/.test(d); if (bad(editC.startDate) || bad(editC.endDate)) { alert('Please enter the dates with a 4-digit year, e.g. 2026.'); return; } if (editC.endDate && editC.startDate && editC.endDate < editC.startDate) { alert('End date cannot be before the start date.'); return; } try { const num = (v) => (v === '' || v === undefined || v === null || isNaN(parseFloat(v))) ? null : parseFloat(v); const cleanPay = (p) => { if (!p) return null; const o = { ...p, amount: num(p.amount) }; Object.keys(o).forEach(k => { if (o[k] === undefined || o[k] === '') delete o[k]; }); return Object.keys(o).length && (o.amount !== null || o.reference) ? o : null; }; editC.cycle = Math.max(1, parseInt(editC.cycle, 10) || 1); if (editC.payment !== undefined) editC.payment = cleanPay(editC.payment); if (editC.deposit !== undefined) { const d = editC.deposit || {}; const amt = num(d.amount); if (!d.status || d.status === 'none' || amt === null) { editC.deposit = null; } else { const dp = { ...(d.payment || {}) }; Object.keys(dp).forEach(k => { if (dp[k] === '' || dp[k] === undefined) delete dp[k]; }); if (d.verifiedOn && !dp.submittedOn) dp.submittedOn = d.verifiedOn; editC.deposit = { ...d, amount: amt, payment: dp }; if (!editC.deposit.verifiedOn) delete editC.deposit.verifiedOn; } } if (editC.renewal) { if (bad(editC.renewal.startDate) || bad(editC.renewal.endDate)) { alert('Please check the renewal dates (4-digit year).'); return; } editC.renewal = { ...editC.renewal, payment: cleanPay(editC.renewal.payment) }; } editC.history = (editC.history || []).map(h => ({ ...h, cycle: parseInt(h.cycle, 10) || 0, payment: cleanPay(h.payment) })); if (!editC.paymentStatus) delete editC.paymentStatus; const orig = coworking.find(x => x.firebaseId === editC.firebaseId); if (orig && String(orig.smartCard || '').trim() !== String(editC.smartCard || '').trim()) editC.smartCardCheck = null; await updateCoworkingFirebase(editC.firebaseId, editC); setCoworking(coworking.map(x => x.firebaseId === editC.firebaseId ? editC : x)); setEditC(null); setTab('admin-c'); alert('Coworking request updated!'); } catch(e) { alert('Error updating!'); } }} style={{ ...btn, flex: 1 }}>Save Changes</button>
       <button onClick={() => { setEditC(null); setTab('admin-c'); }} style={{ ...btn, flex: 1, background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>
     </div>
   </div>

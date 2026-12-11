@@ -35,3 +35,6 @@ Firebase console > Authentication > Users > Add user (email + password). Anyone 
 
 ## Invoices are never sent automatically
 Verifying or recording a payment no longer creates or emails an invoice. The admin opens the card's "Generate invoice" button, checks the details and presses "Generate & send invoice"; only then is the number reserved and the PDF emailed.
+
+## Back-dated payments and split / adjusted deposit
+Pencil (edit) on a co-working card > "Payment, cycle & renewal history (advanced)": current cycle now has "Payment covers from / to", and there is a new "Security deposit" block (status, total received, received-on date, mode, reference(s), note). Nothing is emailed when saving.
