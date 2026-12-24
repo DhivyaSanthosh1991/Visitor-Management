@@ -13,7 +13,7 @@ import {
   daysUntil, formatDate, needsReminder, applyRenewal, statusMeta, isActive, isPaid, needsApproval,
   companyKey, monthKeyOf, monthLabel, latestActivity, hallDateInfo, RENEWAL_WINDOW_DAYS,
   DISTRICTS, CLOSED_HUBS, coworkDistricts, hallDistrict, hallLabel, HALL_KINDS, REGIONAL_HALLS, districtOf, seatsOf, seatPoolOf, seatOccupancy, vacantSeats, holdsSeats, planInitialSeats,
-  PAYMENT_MODES, monthEnd, PERIOD_MONTHS, AGREEMENT, agreementTypeOf, termText, hasSmartCard, smartCardNonDpiit, ratePerSeat, monthlyRent, depositDue, needsDeposit, depositStatus,
+  PAYMENT_MODES, rentDueFor, monthEnd, PERIOD_MONTHS, AGREEMENT, agreementTypeOf, termText, hasSmartCard, smartCardNonDpiit, ratePerSeat, monthlyRent, depositDue, needsDeposit, depositStatus,
   agreementsOf, agreementForCycle, inr, smartCardOk
 , refProblems, canPullBack, pullBackVerification, normRef, normDistrict, hubInfo, hubRate
 } from './coworkUtils';
@@ -1286,6 +1286,29 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     verifyPayment(c.id, { amount, mode: 'Offline (recorded by admin)', reference: reference.trim(), discount });
   };
 
+  // Query on a payment: either "balance due" (part payment accepted, client pays the rest) or a mismatch with the bank credit (client corrects and resubmits)
+  const raiseQuery = async (c, kind, expected, from, to) => {
+    const isRenewal = !!c.renewal;
+    const pay = (isRenewal ? c.renewal.payment : c.payment) || {};
+    const got = parseFloat(pay.amount) || 0;
+    const balance = Math.max(r2(expected - got), 0);
+    const dflt = kind === 'balance'
+      ? `The amount received (Rs. ${inr(got)}) is less than the amount due (Rs. ${inr(expected)}) for ${formatDate(from)} to ${formatDate(to)}. Please pay the balance of Rs. ${inr(balance)}.`
+      : `The payment you submitted (Rs. ${inr(got)}, Ref ${pay.reference || '-'}) does not match the credit in our bank account. Please check and submit the correct details.`;
+    const text = prompt(kind === 'balance' ? 'Message to the client (balance due):' : 'Query for the client (payment does not match the bank credit):', dflt);
+    if (!text) return;
+    const q = { kind, text, raisedOn: new Date().toISOString(), by: (auth.currentUser && auth.currentUser.email) || '', expected: r2(expected), balance: kind === 'balance' ? balance : null,
+      paid: { amount: got, reference: pay.reference || '', mode: pay.mode || '', periodFrom: from, periodTo: to, discount: pay.discount ?? '' } };
+    try {
+      const updated = isRenewal
+        ? { ...c, renewal: { ...c.renewal, paymentStatus: 'unpaid', payment: null, query: q } }
+        : { ...c, paymentStatus: 'unpaid', payment: null, query: q };
+      await saveCowork(updated);
+      sendEmail(c.email, kind === 'balance' ? 'Balance Payment Due - StartupTN Coworking' : 'Query on Your Coworking Payment - StartupTN',
+        `Dear ${c.name},\n\n${text}\n\nCoworking ID: ${c.id}\nPlease open the link below. The payment shows as pending until this is cleared.\n${portalLink(c.id)}\n\nBest regards,\nStartupTN Team`);
+    } catch (e) { console.error(e); alert('Error raising the query!'); }
+  };
+
   const rejectPayment = async (c) => {
     const reason = prompt('Reason for rejecting this payment:');
     if (!reason) return;
@@ -1310,7 +1333,18 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   };
 
   // ---------- Security deposit (sub-lease agreements) ----------
+  const partDeposit = async (c) => {
+    const due = depositDue(c), got = parseFloat(c.deposit && c.deposit.amount) || 0, balance = r2(due - got);
+    if (!(balance > 0)) { alert('The deposit received is not less than the amount due.'); return; }
+    const text = prompt('Message to the client (deposit balance due):', `The security deposit received (Rs. ${inr(got)}) is less than the amount due (Rs. ${inr(due)}). Please pay the balance of Rs. ${inr(balance)}.`);
+    if (!text) return;
+    try {
+      await saveCowork({ ...c, deposit: { ...c.deposit, status: 'part', balance, due, query: { text, raisedOn: new Date().toISOString() } } });
+      sendEmail(c.email, 'Security Deposit Balance Due - StartupTN Coworking', `Dear ${c.name},\n\n${text}\n\nCoworking ID: ${c.id}\nPlease open the link below to pay the balance. The deposit shows as pending until it is cleared.\n${portalLink(c.id)}\n\nBest regards,\nStartupTN Team`);
+    } catch (e) { console.error(e); alert('Error saving!'); }
+  };
   const verifyDeposit = async (c) => {
+    if (parseFloat(c.deposit && c.deposit.amount) < depositDue(c) - 0.5 && !confirm(`The deposit received (₹${inr(c.deposit.amount)}) is less than ₹${inr(depositDue(c))}.\n\nVerify it as it is? (Press Cancel, then use "Part payment" to ask the client for the balance.)`)) return;
     try {
       const dep = { ...c.deposit, status: 'verified', verifiedOn: new Date().toISOString() };
       await saveCowork({ ...c, deposit: dep });
@@ -1522,6 +1556,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Seats:</strong> {c.seats} | <strong>Cycle:</strong> {c.cycle || 1} | <strong>Members:</strong> {activeMembersCount(c.id)}</p>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>District:</strong> {districtOf(c)}{holdsSeats(c) && <> | <strong>Seat nos:</strong> {seatsOf(c).length ? seatsOf(c).join(', ') : <span style={{ color: '#b45309' }}>not allocated yet</span>}</>}</p>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Period:</strong> {formatDate(c.startDate)} → {formatDate(c.endDate)}{isActiveRec(c) && daysUntil(c.endDate) !== null && daysUntil(c.endDate) <= 7 ? <span style={{ color: daysUntil(c.endDate) < 0 ? '#dc2626' : '#b7791f', fontWeight: '600' }}> ({daysUntil(c.endDate) < 0 ? 'ended' : daysUntil(c.endDate) + 'd left'})</span> : null}</p>
+            {(c.query || (c.renewal && c.renewal.query)) && (() => { const q = c.renewal && c.renewal.query ? c.renewal.query : c.query; return <p style={{ margin: '0.25rem 0', padding: '0.4rem 0.7rem', borderRadius: '8px', background: 'rgba(245,166,35,0.15)', color: '#92600a', fontSize: '0.9rem' }}>⚠ <strong>{q.kind === 'balance' ? `Balance ₹${inr(q.balance)} pending` : 'Query open'}</strong> since {formatDate((q.raisedOn || '').slice(0, 10))}: {q.text} <em>(waiting for the client)</em></p>; })()}
+            {c.deposit && c.deposit.status === 'part' && <p style={{ margin: '0.25rem 0', padding: '0.4rem 0.7rem', borderRadius: '8px', background: 'rgba(245,166,35,0.15)', color: '#92600a', fontSize: '0.9rem' }}>⚠ <strong>Deposit balance ₹{inr(c.deposit.balance)} pending</strong> (received ₹{inr(c.deposit.amount)} of ₹{inr(depositDue(c))})</p>}
             {c.payment && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Payment:</strong> ₹{c.payment.amount} via {c.payment.mode} — Ref {c.payment.reference} {c.paymentStatus === 'paid' || c.payment.verifiedOn ? '✔ verified' : '(to verify)'}</p>}
             {c.renewal && (
               <p style={{ color: '#7c3aed', margin: '0.5rem 0', padding: '0.5rem', background: '#F5F3FF', borderRadius: '4px' }}>
@@ -1532,7 +1568,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             {needsDeposit(c) && (() => {
               const ds = depositStatus(c), held = c.deposit && c.deposit.amount, due = depositDue(c);
               return <p style={{ color: '#1f2937', margin: '0.5rem 0', padding: '0.5rem', background: ds === 'verified' ? '#ECFDF5' : '#FFFBEB', borderRadius: '4px' }}>
-                <strong>🔒 Security deposit:</strong> {ds === 'verified' ? `₹${inr(held)} received ✔ (${formatDate((c.deposit.verifiedOn || '').slice(0, 10))})` : ds === 'submitted' ? `₹${inr(held)} submitted — Ref ${c.deposit.payment && c.deposit.payment.reference} (to verify)` : `not received (due ₹${inr(due)})`}
+                <strong>🔒 Security deposit:</strong> {ds === 'verified' ? `₹${inr(held)} received ✔ (${formatDate((c.deposit.verifiedOn || '').slice(0, 10))})` : ds === 'submitted' ? `₹${inr(held)} submitted — ${c.deposit.payment && c.deposit.payment.reference ? 'Ref ' + c.deposit.payment.reference : 'paid together with the rent'} (to verify)` : `not received (due ₹${inr(due)})`}
                 {ds === 'verified' && held < due && <span style={{ color: '#b45309' }}> — two months' rent is now ₹{inr(due)}</span>}
               </p>;
             })()}
@@ -1585,6 +1621,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               )}
               {needsDeposit(c) && depositStatus(c) === 'submitted' && <>
                 <button onClick={() => verifyDeposit(c)} style={okBtn}><CheckCircle size={18} style={{ verticalAlign: 'middle' }} /> Verify Deposit</button>
+                {parseFloat(c.deposit && c.deposit.amount) < depositDue(c) - 0.5 && <button onClick={() => partDeposit(c)} style={{ ...okBtn, color: '#92600a', borderColor: '#F5A623', background: 'rgba(245,166,35,0.12)' }}>Part payment: ask balance</button>}
                 <button onClick={() => rejectDeposit(c)} style={badBtn}><XCircle size={18} style={{ verticalAlign: 'middle' }} /> Reject Deposit</button>
               </>}
               {needsDeposit(c) && depositStatus(c) === 'none' && (
@@ -4214,6 +4251,17 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 </div>
                 <div style={{ color: '#6b7280', fontSize: '0.8rem', marginTop: '0.3rem' }}>Client said: {vp.periodFrom ? `${formatDate(vp.periodFrom)} to ${formatDate(vp.periodTo)}` : 'not stated'} · Record: {formatDate(isRenewal ? vc.renewal.startDate : vc.startDate)} to {formatDate(isRenewal ? vc.renewal.endDate : vc.endDate)}</div>
               </div>
+              {(() => {
+                const calc = isRenewal ? { ...vc, seats: vc.renewal.newSeats } : vc;
+                const exp = rentDueFor(calc, vFrom, vTo), got = parseFloat(vp.amount) || 0, bal = r2(exp - got);
+                return <>
+                  {row('Rent due (incl. GST)', `₹${inr(exp)}`)}
+                  {row('Received (client says)', `₹${inr(got)}`)}
+                  {Math.abs(bal) > 0.5 && <div style={{ margin: '0.4rem 0', padding: '0.5rem 0.75rem', borderRadius: '8px', fontSize: '0.88rem', background: bal > 0 ? 'rgba(245,166,35,0.15)' : 'rgba(147,197,253,0.2)', color: bal > 0 ? '#92600a' : '#2B4C7E' }}>
+                    {bal > 0 ? `Short by ₹${inr(bal)}. You can verify as it is, or ask the client for the balance.` : `₹${inr(-bal)} more than the rent due (check the period / seats).`}
+                  </div>}
+                </>;
+              })()}
               {row('Seats', isRenewal ? vc.renewal.newSeats : vc.seats)}
               {isRenewal && row('Cycle', `${vc.cycle || 1} → ${(vc.cycle || 1) + 1}`)}
               {row('Amount', `₹${inr(vp.amount || 0)}`)}
@@ -4242,6 +4290,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                   const adj = isRenewal ? { ...vc, renewal: { ...vc.renewal, startDate: vFrom, endDate: vTo, payment: { ...(vc.renewal.payment || {}), discount: dsc, mode: (verifyModal.mode ?? vp.mode ?? '').trim() } } } : { ...vc, startDate: vFrom, endDate: vTo, payment: { ...(vc.payment || {}), discount: dsc, mode: (verifyModal.mode ?? vp.mode ?? '').trim() } };
                   verifyPayment(vc.id, null, null, adj);
                 }} style={{ flex: 1, padding: '0.7rem', background: problems.length ? 'rgba(245,166,35,0.15)' : 'rgba(13,140,79,0.12)', color: problems.length ? '#92600a' : '#059669', border: `2px solid ${problems.length ? '#F5A623' : '#059669'}`, borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>{problems.length ? 'Verify anyway' : 'Yes, verify'}</button>
+                {(() => { const calc = isRenewal ? { ...vc, seats: vc.renewal.newSeats } : vc; const exp = rentDueFor(calc, vFrom, vTo); const got = parseFloat(vp.amount) || 0; return <>
+                  {exp - got > 0.5 && <button onClick={() => { setVerifyModal(null); raiseQuery(vc, 'balance', exp, vFrom, vTo); }} style={{ flex: '1 1 100%', padding: '0.6rem', background: 'rgba(245,166,35,0.15)', color: '#92600a', border: '2px solid #F5A623', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Part payment: ask for the balance ₹{inr(exp - got)}</button>}
+                  <button onClick={() => { setVerifyModal(null); raiseQuery(vc, 'dispute', exp, vFrom, vTo); }} style={{ flex: '1 1 100%', padding: '0.6rem', background: 'rgba(245,166,35,0.12)', color: '#92600a', border: '1px solid #F5A623', borderRadius: '6px', cursor: 'pointer' }}>Raise a query: does not match the bank credit</button>
+                </>; })()}
                 <button onClick={() => { setVerifyModal(null); rejectPayment(vc); }} style={{ flex: 1, padding: '0.7rem', background: 'rgba(220,38,38,0.1)', color: '#dc2626', border: '2px solid #dc2626', borderRadius: '6px', cursor: 'pointer', fontWeight: '600' }}>Reject</button>
                 <button onClick={() => setVerifyModal(null)} style={{ flex: 1, padding: '0.7rem', background: '#e5e7eb', color: '#1f2937', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Cancel</button>
               </div>

@@ -387,6 +387,29 @@ function appendRegister_(v, type, rec, pdfFile, signed, by, emailRequested) {
 var AGREEMENT_PREFIX = { short: 'STN/CW-ST', long: 'STN/CW-SL' };
 var ORDINALS = ['th', 'st', 'nd', 'rd'];
 
+/** A sub-folder of the agreements folder, created the first time it is needed. */
+function agreementSubfolder_(name) {
+  var parent = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('AGREEMENTS_FOLDER_ID'));
+  var it = parent.getFoldersByName(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+
+/** Run ONCE from the Apps Script editor to sort the agreement PDFs already in the folder:
+ *  "... - SIGNED.pdf" -> Signed Documents, other "Agreement - ....pdf" -> Unsigned Agreements.
+ *  Templates, registers, Smart Card files and the sample are left where they are. */
+function organiseAgreementFiles() {
+  var parent = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('AGREEMENTS_FOLDER_ID'));
+  var signed = agreementSubfolder_('Signed Documents'), unsigned = agreementSubfolder_('Unsigned Agreements');
+  var it = parent.getFiles(), moved = 0;
+  while (it.hasNext()) {
+    var f = it.next(), n = f.getName();
+    if (f.getMimeType() !== 'application/pdf' || n.indexOf('Agreement - ') !== 0) continue;
+    f.moveTo(/ - SIGNED\.pdf$/i.test(n) ? signed : unsigned);
+    moved++;
+  }
+  Logger.log('Moved ' + moved + ' file(s).');
+}
+
 function issueAgreement_(body) {
   var admin = verifyAdmin_(body);
   if (!admin.ok) return admin;
@@ -426,7 +449,7 @@ function issueAgreement_(body) {
     values.MONTH = Utilities.formatDate(issued, TZ, 'MMMM');
     values.YEAR = Utilities.formatDate(issued, TZ, 'yyyy');
 
-    var folder = DriveApp.getFolderById(folderId);
+    var folder = agreementSubfolder_('Unsigned Agreements');   // generated, waiting for the Joint Director's DSC
     var title = 'Agreement - ' + (values.COMPANY || rec.company) + ' - ' + rec.id + ' - ' + agreementNo.replace(/\//g, '-');
     copy = DriveApp.getFileById(tplId).makeCopy(title, folder);
     var doc = DocumentApp.openById(copy.getId());
@@ -496,7 +519,7 @@ function sendSignedAgreement_(body) {
 
   var base = 'Agreement - ' + (rec.company || '') + ' - ' + rec.id + ' - ' + String(ag.no).replace(/\//g, '-');
   try { if (ag.fileId) base = DriveApp.getFileById(ag.fileId).getName().replace(/\.pdf$/i, ''); } catch (e) {}
-  var file = DriveApp.getFolderById(folderId).createFile(Utilities.newBlob(bytes, 'application/pdf', base + ' - SIGNED.pdf'));
+  var file = agreementSubfolder_('Signed Documents').createFile(Utilities.newBlob(bytes, 'application/pdf', base + ' - SIGNED.pdf'));
 
   var emailed = false, emailError = '';
   if (body.email && body.email.to) {

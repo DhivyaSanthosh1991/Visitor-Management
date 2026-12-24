@@ -5,7 +5,7 @@ import {
 } from './firebaseUtils';
 import {
   PAYMENT_INSTRUCTIONS, PAYMENT_MODES,
-  addDays, monthEnd, PERIOD_MONTHS, daysUntil, formatDate, isActive, isPaid, isExited,
+  addDays, addMonthsStr, rentDueFor, monthEnd, PERIOD_MONTHS, AGREEMENT, agreementTypeOf, monthlyRent, ratePerSeat, daysUntil, formatDate, isActive, isPaid, isExited,
   activeMembers, canAddMembers, seatsFree, canRenew, statusMeta, needsApproval, districtOf, seatsOf,
   needsDeposit, depositStatus, depositDue, depositBase, inr, refProblems } from './coworkUtils';
 import { uploadSignature, mailEnabled } from './mailer';
@@ -28,8 +28,8 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   const [view, setView] = useState('main'); // main | member | renew
   const [busy, setBusy] = useState(false);
 
-  const [payForm, setPayForm] = useState({ amount: '', mode: 'UPI', reference: '' });
-  const [depForm, setDepForm] = useState({ mode: 'UPI', reference: '' });
+  const [payForm, setPayForm] = useState({ amount: '', mode: 'UPI', reference: '', deposit: '', depositRef: '' });
+  const [depForm, setDepForm] = useState({ mode: 'UPI', reference: '', amount: '' });
   const [memberForm, setMemberForm] = useState(EMPTY_MEMBER);
   const [editingMember, setEditingMember] = useState(null);
   const [renewForm, setRenewForm] = useState(null);
@@ -66,41 +66,92 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
     return true;
   };
 
+  // Period a payment covers by default: a long booking is paid month by month (first month), a short one for its whole term
+  const pq0 = (target) => (target === 'renewal' ? (rec.renewal && rec.renewal.query) : rec.query);
+  const periodDefaults = (target) => {
+    const d = target === 'renewal' ? rec.renewal : rec;
+    const long = target !== 'renewal' && agreementTypeOf(rec) === 'long';
+    return { from: d.startDate || '', to: long && d.startDate ? monthEnd(d.startDate, 1) : (d.endDate || '') };
+  };
+  const wholeMonths = (from, to) => { if (!from || !to || to < from) return 0; let m = 0; while (addDays(addMonthsStr(from, m + 1), -1) <= to) m++; return m; };
+  const r2 = (n) => Math.round(n * 100) / 100;
   const submitPayment = async (target) => {
-    if (!(parseFloat(payForm.amount) > 0)) { alert('Enter the amount paid.'); return; }
+    const q = target === 'renewal' ? (rec.renewal && rec.renewal.query) : rec.query;
+    const balMode = !!(q && q.kind === 'balance');
+    if (!(parseFloat(payForm.amount) > 0)) { alert(balMode ? 'Enter the balance amount you paid.' : 'Enter the amount paid.'); return; }
     if (!payForm.reference.trim()) { alert('Enter the transaction / reference number.'); return; }
     if (refBlocked(payForm.reference)) return;
     const dflt = target === 'renewal' ? rec.renewal : rec;
-    const from = payForm.periodFrom || dflt.startDate, to = payForm.periodTo || dflt.endDate;
+    const pd = periodDefaults(target);
+    const from = payForm.periodFrom || (balMode ? q.paid.periodFrom : '') || pd.from, to = payForm.periodTo || (balMode ? q.paid.periodTo : '') || pd.to;
     const okD = (d) => /^(20\d\d|2100)-\d\d-\d\d$/.test(d || '');
     if (!okD(from) || !okD(to) || to < from) { alert('Please confirm the period this payment is for (from and to dates).'); return; }
-    if (!confirm(`Please confirm: this payment of ₹${payForm.amount} is for the period ${formatDate(from)} to ${formatDate(to)}.`)) return;
+    const withDeposit = target !== 'renewal' && agreementTypeOf(rec) === 'long' && parseFloat(payForm.deposit) > 0;
+    if (withDeposit && payForm.depositRef.trim() && refBlocked(payForm.depositRef)) return;
+    if (withDeposit && payForm.depositRef.trim() && payForm.depositRef.trim().toLowerCase() === payForm.reference.trim().toLowerCase()) { alert('Leave the deposit reference blank if the deposit was paid together with the rent under the same reference.'); return; }
+    if (!confirm(`Please confirm: this payment of ₹${payForm.amount} is for the period ${formatDate(from)} to ${formatDate(to)}.` + (withDeposit ? `\n\nSecurity deposit paid: ₹${payForm.deposit}${payForm.depositRef.trim() ? ` (Ref ${payForm.depositRef.trim()})` : ' (together with the rent, same reference)'}.` : ''))) return;
     setBusy(true);
     try {
       const payment = {
-        amount: parseFloat(payForm.amount), mode: payForm.mode,
-        reference: payForm.reference.trim(), submittedOn: new Date().toISOString(),
-        periodFrom: from, periodTo: to
+        amount: r2(parseFloat(payForm.amount) + (balMode ? (parseFloat(q.paid.amount) || 0) : 0)), mode: payForm.mode,
+        reference: [balMode ? q.paid.reference : '', payForm.reference.trim()].filter(Boolean).join(', '), submittedOn: new Date().toISOString(),
+        periodFrom: from, periodTo: to,
+        ...(balMode && q.paid.discount !== '' && q.paid.discount != null ? { discount: q.paid.discount } : {})
       };
+      const cleared = q ? { query: null, queries: [...((target === 'renewal' ? rec.renewal.queries : rec.queries) || []), { ...q, clearedOn: new Date().toISOString() }] } : {};
+      const deposit = withDeposit ? { amount: parseFloat(payForm.deposit), status: 'submitted',
+        payment: { mode: payForm.mode, reference: payForm.depositRef.trim(), together: !payForm.depositRef.trim(), submittedOn: payment.submittedOn } } : null;
       const updated = target === 'renewal'
-        ? { ...rec, renewal: { ...rec.renewal, paymentStatus: 'submitted', payment } }
-        : { ...rec, paymentStatus: 'submitted', payment };
+        ? { ...rec, renewal: { ...rec.renewal, paymentStatus: 'submitted', payment, ...cleared } }
+        : { ...rec, paymentStatus: 'submitted', payment, ...cleared, ...(deposit ? { deposit } : {}) };
       await save(updated);
-      setPayForm({ amount: '', mode: 'UPI', reference: '', periodFrom: '', periodTo: '' });
+      setPayForm({ amount: '', mode: 'UPI', reference: '', periodFrom: '', periodTo: '', deposit: '', depositRef: '' });
       alert('Payment details submitted. StartupTN will verify and confirm shortly.');
     } catch (err) { console.error(err); alert('Error submitting payment!'); }
     setBusy(false);
   };
 
-  const renderPayment = (target, title) => (
+  const renderPayment = (target, title) => {
+    const pd = periodDefaults(target);
+    const pFrom = payForm.periodFrom || (pq0(target) && pq0(target).kind === 'balance' ? pq0(target).paid.periodFrom : '') || pd.from, pTo = payForm.periodTo || (pq0(target) && pq0(target).kind === 'balance' ? pq0(target).paid.periodTo : '') || pd.to;
+    const seats = parseInt(target === 'renewal' ? rec.renewal.newSeats : rec.seats, 10) || 0;
+    const calcRec = target === 'renewal' ? { ...rec, seats } : rec;
+    const perSeat = ratePerSeat(calcRec), rentMonth = monthlyRent(calcRec);
+    const gstMonth = r2(rentMonth * AGREEMENT.GST_PCT / 100), grossMonth = r2(rentMonth + gstMonth);
+    const months = Math.max(1, wholeMonths(pFrom, pTo));
+    const grossPeriod = r2(grossMonth * months);
+    const isLong = target !== 'renewal' && agreementTypeOf(rec) === 'long';
+    const depDue = depositDue(rec);
+    const pq = target === 'renewal' ? (rec.renewal && rec.renewal.query) : rec.query;
+    const balMode = !!(pq && pq.kind === 'balance');
+    const useBtn = { marginLeft: '0.5rem', padding: '0.2rem 0.6rem', background: 'rgba(147,197,253,0.25)', color: '#2B4C7E', border: '1px solid #93c5fd', borderRadius: '6px', cursor: 'pointer', fontSize: '0.82rem' };
+    return (
     <div style={{ background: '#FFFBEB', border: '2px solid #F5A623', borderRadius: '10px', padding: '1.5rem', marginBottom: '1.5rem' }}>
       <h3 style={{ color: '#2B4C7E', margin: '0 0 0.5rem', fontWeight: '700' }}>💳 {title}</h3>
       <p style={{ color: '#6b7280', fontSize: '0.9rem', margin: '0 0 1rem' }}>{PAYMENT_INSTRUCTIONS}</p>
       <p style={{ color: '#1f2937', fontSize: '0.9rem', margin: '0 0 1rem' }}>
         <strong>Coworking ID:</strong> {rec.id} (quote this ID with your payment)
       </p>
+      {pq && (
+        <div style={{ background: '#FEF3C7', border: '2px solid #F5A623', borderRadius: '8px', padding: '0.75rem 1rem', margin: '0 0 1rem', color: '#92400e' }}>
+          <strong>⚠ Payment pending{pq.kind === 'balance' ? `: balance ₹${inr(pq.balance)} to pay` : ': query from StartupTN'}</strong>
+          <div style={{ marginTop: '0.25rem' }}>{pq.text}</div>
+          {pq.kind === 'balance'
+            ? <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>Received so far: ₹{inr(pq.paid.amount)}{pq.paid.reference ? ` (Ref ${pq.paid.reference})` : ''}. Enter only the balance you are paying now, with its own reference number.</div>
+            : <div style={{ marginTop: '0.25rem', fontSize: '0.88rem' }}>You submitted ₹{inr(pq.paid.amount)}{pq.paid.reference ? ` (Ref ${pq.paid.reference})` : ''}. Please enter the correct details below to clear this.</div>}
+        </div>
+      )}
+      {rentMonth > 0 && (
+        <div style={{ background: 'white', border: '1px solid #fde68a', borderRadius: '8px', padding: '0.75rem 1rem', margin: '0 0 1rem', fontSize: '0.9rem', color: '#1f2937' }}>
+          <div><strong>Amount to pay</strong></div>
+          <div>Seat rent: {seats} seat{seats > 1 ? 's' : ''} × ₹{inr(perSeat)} = ₹{inr(rentMonth)} per month + GST {AGREEMENT.GST_PCT}% ₹{inr(gstMonth)} = <strong>₹{inr(grossMonth)} per month</strong></div>
+          <div>For the period selected below ({months} month{months > 1 ? 's' : ''}): <strong>₹{inr(grossPeriod)}</strong></div>
+          {isLong && <div>Security deposit (refundable, <strong>no GST</strong>): 2 months' rent = <strong>₹{inr(depDue)}</strong></div>}
+          {isLong && <div style={{ marginTop: '0.25rem' }}>Total if you pay the first month and the deposit together: <strong>₹{inr(grossPeriod + depDue)}</strong></div>}
+        </div>
+      )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
-        <div><label style={label}>Amount paid (₹) *</label>
+        <div><label style={label}>{balMode ? 'Balance paid now (₹) *' : 'Seat rent paid, incl. GST (₹) *'}{rentMonth > 0 && <button type="button" onClick={() => setPayForm({ ...payForm, amount: String(balMode ? pq.balance : grossPeriod) })} style={useBtn}>Use ₹{inr(balMode ? pq.balance : grossPeriod)}</button>}</label>
           <input type="number" min="1" value={payForm.amount} onChange={e => setPayForm({ ...payForm, amount: e.target.value })} style={inp} /></div>
         <div><label style={label}>Payment mode *</label>
           <select value={payForm.mode} onChange={e => setPayForm({ ...payForm, mode: e.target.value })} style={inp}>
@@ -108,14 +159,27 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
         <div><label style={label}>Transaction / Reference No(s). * <span style={{ fontWeight: 400, color: '#6b7280' }}>(paid in parts? enter every reference, separated by commas)</span></label>
           <input type="text" value={payForm.reference} onChange={e => setPayForm({ ...payForm, reference: e.target.value })} style={inp} /></div>
         <div><label style={label}>Payment is for the period - from *</label>
-          <input type="date" max="2100-12-31" value={payForm.periodFrom || (target === 'renewal' ? rec.renewal.startDate : rec.startDate) || ''} onChange={e => setPayForm({ ...payForm, periodFrom: e.target.value })} style={inp} /></div>
+          <input type="date" max="2100-12-31" value={pFrom} onChange={e => setPayForm({ ...payForm, periodFrom: e.target.value })} style={inp} /></div>
         <div><label style={label}>to *</label>
-          <input type="date" max="2100-12-31" value={payForm.periodTo || (target === 'renewal' ? rec.renewal.endDate : rec.endDate) || ''} onChange={e => setPayForm({ ...payForm, periodTo: e.target.value })} style={inp} /></div>
+          <input type="date" max="2100-12-31" value={pTo} onChange={e => setPayForm({ ...payForm, periodTo: e.target.value })} style={inp} /></div>
       </div>
       <p style={{ color: '#6b7280', fontSize: '0.8rem', margin: '0.5rem 0 0' }}>Change the dates if you are paying for a different (e.g. earlier, pending) month.</p>
+      {isLong && (
+        <div style={{ marginTop: '1rem', paddingTop: '0.75rem', borderTop: '1px dashed #F5A623' }}>
+          <strong style={{ color: '#2B4C7E' }}>🔒 Security deposit (refundable, no GST)</strong>
+          <p style={{ color: '#6b7280', fontSize: '0.82rem', margin: '0.25rem 0 0.75rem' }}>Paying the deposit now? Enter it here. If you pay it later or separately, leave this blank: you will get a separate step for it after approval.</p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
+            <div><label style={label}>Deposit paid (₹)<button type="button" onClick={() => setPayForm({ ...payForm, deposit: String(depDue) })} style={useBtn}>Use ₹{inr(depDue)}</button></label>
+              <input type="number" min="0" value={payForm.deposit} onChange={e => setPayForm({ ...payForm, deposit: e.target.value })} style={inp} /></div>
+            <div><label style={label}>Deposit reference no. <span style={{ fontWeight: 400, color: '#6b7280' }}>(only if paid separately from the rent)</span></label>
+              <input type="text" value={payForm.depositRef} onChange={e => setPayForm({ ...payForm, depositRef: e.target.value })} style={inp} /></div>
+          </div>
+        </div>
+      )}
       <button disabled={busy} onClick={() => submitPayment(target)} style={{ ...btn, marginTop: '1rem', background: '#F5A623' }}>Submit Payment Details</button>
     </div>
-  );
+    );
+  };
 
 
   // ---------- security deposit (bookings longer than 3 months) ----------
@@ -124,10 +188,12 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
     if (refBlocked(depForm.reference)) return;
     setBusy(true);
     try {
-      const deposit = { amount: depositDue(rec), status: 'submitted',
-        payment: { mode: depForm.mode, reference: depForm.reference.trim(), submittedOn: new Date().toISOString() } };
+      const part = depositStatus(rec) === 'part';
+      const paidNow = parseFloat(depForm.amount) > 0 ? parseFloat(depForm.amount) : (part ? r2(rec.deposit.balance) : depositDue(rec));
+      const deposit = { amount: r2(paidNow + (part ? (parseFloat(rec.deposit.amount) || 0) : 0)), status: 'submitted',
+        payment: { mode: depForm.mode, reference: [part ? (rec.deposit.payment && rec.deposit.payment.reference) : '', depForm.reference.trim()].filter(Boolean).join(', '), submittedOn: new Date().toISOString() } };
       await save({ ...rec, deposit });
-      setDepForm({ mode: 'UPI', reference: '' });
+      setDepForm({ mode: 'UPI', reference: '', amount: '' });
       alert('Deposit payment details submitted. StartupTN will verify and confirm shortly.');
     } catch (err) { console.error(err); alert('Error submitting deposit!'); }
     setBusy(false);
@@ -139,21 +205,26 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
       <div style={{ background: '#ECFDF5', border: '1px solid #6ee7b7', borderRadius: '10px', padding: '0.75rem 1.25rem', marginBottom: '1.5rem', color: '#065f46' }}>
         ✅ Security deposit of ₹{inr(rec.deposit.amount)} received. Your sub-lease agreement is issued by StartupTN after this.
       </div>);
-    if (st === 'submitted') return <WaitingBox text={`Security deposit ₹${inr(rec.deposit.amount)} (Ref ${rec.deposit.payment?.reference}) submitted. Waiting for StartupTN to verify.`} />;
+    if (st === 'submitted') return <WaitingBox text={`Security deposit ₹${inr(rec.deposit.amount)} (${rec.deposit.payment?.reference ? 'Ref ' + rec.deposit.payment.reference : 'paid with your rent payment'}) submitted. Waiting for StartupTN to verify.`} />;
     return (
       <div style={{ background: '#FFFBEB', border: '2px solid #F5A623', borderRadius: '10px', padding: '1.5rem', marginBottom: '1.5rem' }}>
-        <h3 style={{ color: '#2B4C7E', margin: '0 0 0.5rem', fontWeight: '700' }}>🔒 Pay your security deposit</h3>
+        <h3 style={{ color: '#2B4C7E', margin: '0 0 0.5rem', fontWeight: '700' }}>🔒 {st === 'part' ? 'Security deposit: balance pending' : 'Pay your security deposit'}</h3>
+        {st === 'part' && <div style={{ background: '#FEF3C7', border: '1px solid #F5A623', borderRadius: '8px', padding: '0.6rem 0.9rem', margin: '0 0 0.75rem', color: '#92400e', fontSize: '0.9rem' }}>
+          Received so far ₹{inr(rec.deposit.amount)} of ₹{inr(rec.deposit.due || depositDue(rec))}. <strong>Balance to pay: ₹{inr(rec.deposit.balance)}.</strong>{rec.deposit.query && rec.deposit.query.text ? ` ${rec.deposit.query.text}` : ''}
+        </div>}
         <p style={{ color: '#6b7280', fontSize: '0.9rem', margin: '0 0 0.75rem' }}>
           Your booking is longer than 3 months, so a co-working space sub-lease agreement applies. It needs an interest-free, refundable security deposit of two months' rent, i.e. <strong>₹{inr(depositDue(rec))}</strong>. No GST is charged on the deposit because it is refundable. {PAYMENT_INSTRUCTIONS.split('.')[0]}. Enter the transaction details below.
         </p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
+          <div><label style={label}>{st === 'part' ? 'Balance paid now (₹)' : 'Deposit paid (₹)'}<button type="button" onClick={() => setDepForm({ ...depForm, amount: String(st === 'part' ? rec.deposit.balance : depositDue(rec)) })} style={{ marginLeft: '0.5rem', padding: '0.2rem 0.6rem', background: 'rgba(147,197,253,0.25)', color: '#2B4C7E', border: '1px solid #93c5fd', borderRadius: '6px', cursor: 'pointer', fontSize: '0.82rem' }}>Use ₹{inr(st === 'part' ? rec.deposit.balance : depositDue(rec))}</button></label>
+            <input type="number" min="0" value={depForm.amount} onChange={e => setDepForm({ ...depForm, amount: e.target.value })} style={inp} /></div>
           <div><label style={label}>Payment mode *</label>
             <select value={depForm.mode} onChange={e => setDepForm({ ...depForm, mode: e.target.value })} style={inp}>
               {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}</select></div>
           <div><label style={label}>Transaction / Reference No(s). * <span style={{ fontWeight: 400, color: '#6b7280' }}>(paid in parts? enter every reference, separated by commas)</span></label>
             <input type="text" value={depForm.reference} onChange={e => setDepForm({ ...depForm, reference: e.target.value })} style={inp} /></div>
         </div>
-        <button disabled={busy} onClick={submitDeposit} style={{ ...btn, marginTop: '1rem', background: '#F5A623' }}>Submit Deposit Details (₹{inr(depositDue(rec))})</button>
+        <button disabled={busy} onClick={submitDeposit} style={{ ...btn, marginTop: '1rem', background: '#F5A623' }}>Submit Deposit Details</button>
       </div>);
   };
 

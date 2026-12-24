@@ -280,7 +280,7 @@ export const HUB_INFO = {
     address: '10th Floor, CMRL Head Office Building, Nandanam, Chennai \u2013 600 035', building: 'CMRL', wholeOf: 'the 10th Floor', rate: 5000, dayRate: 200,
     possession: 'the Lessor is in physical possession of 22,700 sq. ft. on the 10th Floor of the CMRL Head Office Complex and has the right to create its own interior fit-out and also the right to sub-lease part of its premises to any third party, subject to the terms and conditions agreed between M/s. CMRL and M/s. Tamil Nadu Startup and Innovation Mission, and has invited applications from interested eligible startups for making use of the co-working space on a sub-lease basis.',
   },
-  Coimbatore: { address: 'StartupTN Coimbatore Regional Hub, Biotech Council for Establishment of Centre of Excellence in Biotechnology, CPMB&B, TNAU, Coimbatore \u2013 641 003', building: 'TNAU', rate: 4500, dayRate: 150 },
+  Coimbatore: { address: 'StartupTN Coimbatore Regional Hub, Biotech Council for Establishment of Centre of Excellence in Biotechnology, CPMB&B, TNAU, Coimbatore \u2013 641 003', building: 'TNAU', rate: 5000, dayRate: 200 },
   Erode: { address: 'StartupTN Erode Regional Hub, 5th Floor (left wing), Old Collectorate, Erode \u2013 638 011', building: 'Erode District Administration', rate: 3000, dayRate: 100 },
   Hosur: { address: 'StartupTN Hosur Hub, SIPCOT Industrial Innovation Centre (FORT), Plot No. CP-3 & CP-4 (Near TVS Academy), SIPCOT Industrial Complex, Phase II, Moranapalli, Hosur \u2013 635 109', building: 'SIPCOT', rate: 3000, dayRate: 100 },
   Madurai: { address: 'StartupTN Madurai Regional Hub, Pillar Hall, Ground Floor, Madurai Corporation, Madurai \u2013 625 002', building: 'Madurai Corporation', rate: 3000, dayRate: 100 },
@@ -345,6 +345,11 @@ export const monthlyRent = (c) => Math.round(ratePerSeat(c) * (parseInt(c.seats,
 // Refundable deposit: two months' rent. No GST, because the deposit is refundable.
 export const depositBase = (c) => Math.round(monthlyRent(c) * AGREEMENT.DEPOSIT_MONTHS * 100) / 100;
 export const depositDue = (c) => depositBase(c);
+
+// Rent due for a payment period, incl. GST: monthly rent x whole months (at least 1)
+export const wholeMonthsIn = (from, to) => { if (!from || !to || to < from) return 0; let m = 0; while (addDays(addMonthsStr(from, m + 1), -1) <= to) m++; return m; };
+export const rentGrossMonth = (c) => { const r = monthlyRent(c); return Math.round((r + r * AGREEMENT.GST_PCT / 100) * 100) / 100; };
+export const rentDueFor = (c, from, to) => Math.round(rentGrossMonth(c) * Math.max(1, wholeMonthsIn(from, to)) * 100) / 100;
 
 export const needsDeposit = (c) => isActive(c) && agreementTypeOf(c) === 'long';
 export const depositStatus = (c) => (c && c.deposit && c.deposit.status) || 'none'; // none | submitted | verified

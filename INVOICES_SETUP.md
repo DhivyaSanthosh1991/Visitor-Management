@@ -38,3 +38,13 @@ Verifying or recording a payment no longer creates or emails an invoice. The adm
 
 ## Back-dated payments and split / adjusted deposit
 Pencil (edit) on a co-working card > "Payment, cycle & renewal history (advanced)": current cycle now has "Payment covers from / to", and there is a new "Security deposit" block (status, total received, received-on date, mode, reference(s), note). Nothing is emailed when saving.
+
+## Agreement folders
+New agreements are saved in "Unsigned Agreements"; DSC-signed uploads go to "Signed Documents" (both inside the agreements folder, created automatically). Run organiseAgreementFiles() once in Apps Script to sort the existing PDFs.
+
+## Payment page: amount and deposit
+The customer's payment step shows seats x tariff + 18% GST per month and, for bookings over 3 months, the refundable deposit (2 months' rent, no GST), with "Use" buttons. A long booking defaults to paying month 1. The deposit can be entered with the rent (same reference, or its own) and appears on the card as submitted for the admin to verify. Tariff: Chennai and Coimbatore Rs. 5,000 per seat per month, other hubs Rs. 3,000; Smart Card (DPIIT) 20% off.
+
+## Short payment and queries
+- The admin verify window shows rent due (monthly rent + GST x months of the period), the amount received and any shortfall. Buttons: "Part payment: ask for the balance" (client then pays only the balance; the amounts and references are added together) and "Raise a query: does not match the bank credit" (client corrects and resubmits). Both email the client and leave the record as awaiting payment, with the query shown on the admin card and a "Payment pending" box on the client page. Answered queries are kept in the record (queries list).
+- A deposit received that is less than 2 months' rent: "Part payment: ask balance" next to Verify Deposit; the client page then shows the deposit balance to pay.
