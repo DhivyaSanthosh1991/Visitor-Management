@@ -59,3 +59,11 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 - Fix: hub managers were redirected away from the Visitors tab; now allowed.
 - Client portal summary now shows the contact person (name, designation) under the company.
 - Client portal summary now shows the contact person (name, designation) under the company.
+
+## Yearly booking, monthly payment, deposit refund (28 Dec 2026)
+- A booking can run for the full year; the rent is paid month by month. "Paid up to" = end of the latest verified payment period (`payment.periodTo`). While it is before the booking end date:
+  - the reminder email (daily timer + admin button) and the Renewal flag follow the paid-up-to date, not the booking end;
+  - the client sees "Your next monthly payment is due soon", pays the next month only (no new deposit), and the booking dates do not change;
+  - the invoice dialog and invoice use the payment period (e.g. 1 month) and not the whole booking.
+- Exit (by client or by admin "Mark Exited") with a deposit held marks it "Deposit refund pending". Admin clicks "Record refund" (amount, date, mode, reference) on the exited card.
+- Needs Code.gs redeployed as a New version (reminder emails). Hub managers see the same.

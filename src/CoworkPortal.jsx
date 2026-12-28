@@ -6,7 +6,7 @@ import {
 import {
   PAYMENT_INSTRUCTIONS, PAYMENT_MODES,
   addDays, addMonthsStr, rentDueFor, monthEnd, PERIOD_MONTHS, AGREEMENT, agreementTypeOf, monthlyRent, ratePerSeat, daysUntil, formatDate, isActive, isPaid, isExited,
-  activeMembers, canAddMembers, seatsFree, canRenew, statusMeta, needsApproval, districtOf, seatsOf,
+  activeMembers, canAddMembers, seatsFree, canRenew, paidThrough, isInstalment, withExitRefund, statusMeta, needsApproval, districtOf, seatsOf,
   needsDeposit, depositStatus, depositDue, depositBase, inr, refProblems } from './coworkUtils';
 import { uploadSignature, mailEnabled } from './mailer';
 import { downloadInvoice, invDate, money } from './invoice';
@@ -318,10 +318,12 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   };
 
   // ---------- renewal / exit ----------
+  // Inside a longer booking, a monthly payment can never run past the booking end date
+  const clampEnd = (d) => (rec && isInstalment(rec) && d > rec.endDate ? rec.endDate : d);
   const openRenew = () => {
     setRenewForm({
       decision: 'continue',
-      startDate: addDays(rec.endDate, 1), months: 1, endDate: monthEnd(addDays(rec.endDate, 1), 1),
+      startDate: addDays(paidThrough(rec), 1), months: 1, endDate: clampEnd(monthEnd(addDays(paidThrough(rec), 1), 1)),
       removeIds: [], addCount: 0, release: 0
     });
     setView('renew');
@@ -337,14 +339,14 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
       if (!confirm('Confirm you are EXITING the coworking space? This ends your membership and cannot be reversed here.')) return;
       setBusy(true);
       try {
-        await save({ ...rec, status: 'exited', exitedOn: new Date().toLocaleString(), renewal: null });
+        await save(withExitRefund({ ...rec, status: 'exited', exitedOn: new Date().toLocaleString(), renewal: null }));
         alert('Your exit has been recorded. Thank you for being part of StartupTN.');
         setView('main');
       } catch (err) { console.error(err); alert('Error recording exit!'); }
       setBusy(false);
       return;
     }
-    const minStart = addDays(rec.endDate, 1);
+    const minStart = addDays(paidThrough(rec), 1);
     if (renewForm.startDate < minStart) { alert(`New start date must be on or after ${formatDate(minStart)}.`); return; }
     if (!renewForm.endDate || renewForm.endDate < renewForm.startDate) { alert('End date must be on or after the start date.'); return; }
     if (renewSeats < 1) { alert('You need at least 1 seat to continue. Choose Exit instead.'); return; }
@@ -357,7 +359,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
         ...rec,
         renewal: {
           requestedOn: new Date().toLocaleString(),
-          startDate: renewForm.startDate, endDate: renewForm.endDate,
+          startDate: renewForm.startDate, endDate: renewForm.endDate, instalment: isInstalment(rec),
           removeIds: renewForm.removeIds,
           release: parseInt(renewForm.release) || 0,
           addCount: parseInt(renewForm.addCount) || 0,
@@ -376,7 +378,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   };
 
   // ---------- render ----------
-  const left = rec ? daysUntil(rec.endDate) : null;
+  const left = rec ? daysUntil(paidThrough(rec)) : null;
   const meta = rec ? statusMeta(rec) : null;
   const r = rec?.renewal;
 
@@ -412,7 +414,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
               <span style={{ padding: '0.35rem 0.9rem', borderRadius: '12px', fontWeight: '600', fontSize: '0.85rem', background: meta.bg, color: meta.color }}>{meta.label}</span>
             </div>
             <p style={{ margin: '0.5rem 0 0', color: '#1f2937' }}>
-              <strong>Period:</strong> {formatDate(rec.startDate)} → {formatDate(rec.endDate)}
+              <strong>Period:</strong> {formatDate(rec.startDate)} → {formatDate(rec.endDate)}{isInstalment(rec) && isActive(rec) && <> &nbsp;|&nbsp; <strong>Paid up to:</strong> {formatDate(paidThrough(rec))}</>}
               {isActive(rec) && left !== null && (
                 <span style={{ marginLeft: '0.5rem', color: left < 0 ? '#dc2626' : left <= 2 ? '#b7791f' : '#6b7280' }}>
                   ({left < 0 ? `ended ${-left} day(s) ago` : left === 0 ? 'ends today' : `${left} day(s) left`})
@@ -510,8 +512,8 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
           {canRenew(rec) && (
             <div style={{ background: '#F5F3FF', border: '2px solid #7c3aed', borderRadius: '10px', padding: '1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
               <div>
-                <h3 style={{ margin: '0 0 0.25rem', color: '#7c3aed' }}>Your period {left < 0 ? 'has ended' : 'is ending soon'}</h3>
-                <p style={{ margin: 0, color: '#6b7280', fontSize: '0.9rem' }}>Continue the space (reconfirm members, add or remove seats, pay) or exit.</p>
+                <h3 style={{ margin: '0 0 0.25rem', color: '#7c3aed' }}>{isInstalment(rec) ? (left < 0 ? 'Your monthly payment is overdue' : 'Your next monthly payment is due soon') : `Your period ${left < 0 ? 'has ended' : 'is ending soon'}`}</h3>
+                <p style={{ margin: 0, color: '#6b7280', fontSize: '0.9rem' }}>{isInstalment(rec) ? `Paid up to ${formatDate(paidThrough(rec))}. Pay the next month (no new deposit needed) or exit and your deposit will be refunded.` : 'Continue the space (reconfirm members, add or remove seats, pay) or exit.'}</p>
               </div>
               <button onClick={openRenew} style={{ ...btn, background: '#7c3aed' }}>Renew / Exit</button>
             </div>
@@ -572,9 +574,9 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
             <div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
                 <div><label style={label}>New Start Date *</label>
-                  <input type="date" max="2100-12-31" min={addDays(rec.endDate, 1)} value={renewForm.startDate} onChange={e => setRenewForm({ ...renewForm, startDate: e.target.value, endDate: monthEnd(e.target.value, renewForm.months || 1) })} required style={inp} /></div>
+                  <input type="date" max="2100-12-31" min={addDays(paidThrough(rec), 1)} value={renewForm.startDate} onChange={e => setRenewForm({ ...renewForm, startDate: e.target.value, endDate: clampEnd(monthEnd(e.target.value, renewForm.months || 1)) })} required style={inp} /></div>
                 <div><label style={label}>Months *</label>
-                  <select value={renewForm.months || 1} onChange={e => setRenewForm({ ...renewForm, months: parseInt(e.target.value, 10), endDate: monthEnd(renewForm.startDate, parseInt(e.target.value, 10)) })} style={inp}>{PERIOD_MONTHS.map(n => <option key={n} value={n}>{n} month{n > 1 ? 's' : ''}</option>)}</select></div>
+                  <select value={renewForm.months || 1} onChange={e => setRenewForm({ ...renewForm, months: parseInt(e.target.value, 10), endDate: clampEnd(monthEnd(renewForm.startDate, parseInt(e.target.value, 10))) })} style={inp}>{PERIOD_MONTHS.map(n => <option key={n} value={n}>{n} month{n > 1 ? 's' : ''}</option>)}</select></div>
                 <div><label style={label}>New End Date *</label>
                   <input type="date" value={renewForm.endDate} readOnly style={{ ...inp, background: '#f3f4f6' }} /></div>
                 <div><label style={label}>Additional members joining *</label>

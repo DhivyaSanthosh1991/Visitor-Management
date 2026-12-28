@@ -147,23 +147,32 @@ function sendRenewalReminders() {
     try {
       var paid = rec.paymentStatus === 'paid' || (rec.paymentStatus === undefined);
       if (!paid || rec.renewal || !rec.email || !rec.endDate) return;
-      var left = daysBetween_(today, rec.endDate);
+      // A yearly booking paid month by month: remind before the paid-up date, not the booking end date
+      var due = rec.endDate;
+      var ptTo = rec.payment && rec.payment.periodTo;
+      if (ptTo && /^\d{4}-\d{2}-\d{2}$/.test(ptTo) && ptTo < rec.endDate) due = ptTo;
+      var instalment = due !== rec.endDate;
+      var left = daysBetween_(today, due);
       if (left < 0 || left > REMINDER_DAYS_BEFORE_END) return;
-      if (rec.reminderSentFor === rec.endDate) return;
-      var key = 'rm:' + rec.id + ':' + rec.endDate;
+      if (rec.reminderSentFor === due) return;
+      var key = 'rm:' + rec.id + ':' + due;
       if (props.getProperty(key)) return;
 
       var link = BASE_URL + '/?cowork=' + encodeURIComponent(rec.id);
-      var when = left === 0 ? 'ends today' : 'ends on ' + fmtDate_(rec.endDate) + ' (' + left + ' day' + (left === 1 ? '' : 's') + ' left)';
+      var when = left === 0 ? (instalment ? 'is paid up to today' : 'ends today') : (instalment ? 'is paid up to ' : 'ends on ') + fmtDate_(due) + ' (' + left + ' day' + (left === 1 ? '' : 's') + ' left)';
       var intro = 'Your coworking space (Coworking ID ' + rec.id + ', ' + rec.seats + ' seats) ' + when + '.';
-      var steps = [
+      var steps = instalment ? [
+        'Please pay for the next month here (your security deposit is already with us, so no new deposit is needed): <a href="' + link + '">' + link + '</a>',
+        'If you wish to leave, you can mark your exit on the same page and your security deposit will be refunded.'
+      ] : [
         'To continue, confirm your renewal, update your members and make the payment here: <a href="' + link + '">' + link + '</a>',
         'If you do not wish to continue, you can mark your exit on the same page.'
       ];
-      send_(rec.email, 'Your coworking space ends on ' + fmtDate_(rec.endDate) + ' – renew or exit | StartupTN',
+      send_(rec.email, instalment ? 'Monthly payment due for your coworking space (paid up to ' + fmtDate_(due) + ') | StartupTN'
+                                  : 'Your coworking space ends on ' + fmtDate_(due) + ' – renew or exit | StartupTN',
         rec.name, intro, [], steps, '');
       props.setProperty(key, new Date().toISOString());
-      markReminderSent_(rec, today);
+      markReminderSent_(rec, today, due);
       sent++;
     } catch (err) {
       console.error('Reminder failed for ' + rec.id + ': ' + err);
@@ -243,12 +252,12 @@ function queryDocs_(collection, field, value) {
   return rows.filter(function (r) { return r.document; }).map(function (r) { return fromDoc_(r.document); });
 }
 
-function markReminderSent_(rec, today) {
+function markReminderSent_(rec, today, due) {
   try {
     var url = fsBase_() + '/coworking/' + encodeURIComponent(rec.firebaseId) +
       '?updateMask.fieldPaths=reminderSentFor&updateMask.fieldPaths=reminderSentOn';
     fsFetch_(url, { method: 'patch', contentType: 'application/json', payload: JSON.stringify({ fields: {
-      reminderSentFor: { stringValue: rec.endDate },
+      reminderSentFor: { stringValue: due || rec.endDate },
       reminderSentOn: { stringValue: Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy, HH:mm:ss') }
     } }) });
   } catch (err) { console.warn('Could not mark reminder in Firestore: ' + err); }

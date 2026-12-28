@@ -62,19 +62,28 @@ export const canAddMembers = (c, members) =>
 export const seatsFree = (c, members) =>
   Math.max(0, parseInt(c.seats || 0) - activeMembers(members, c.id).length);
 
-// Renewal can be requested when the end date is near/past and nothing is already pending.
+// A booking can run for a year while the rent is paid month by month. 'Paid up to' is the end of the
+// latest verified payment period; when it is before the booking end, the next payment (renewal) and the
+// reminders follow that date. Otherwise it is simply the booking end date.
+export const paidThrough = (c) => {
+  const t = c && c.payment && c.payment.periodTo;
+  return (t && c.endDate && /^\d{4}-\d{2}-\d{2}$/.test(t) && t < c.endDate) ? t : (c && c.endDate) || '';
+};
+export const isInstalment = (c) => !!(c && c.endDate) && paidThrough(c) < c.endDate;
+
+// Renewal can be requested when the paid-up date is near/past and nothing is already pending.
 export const canRenew = (c) => {
   if (!isActive(c) || c.renewal) return false;
-  const left = daysUntil(c.endDate);
+  const left = daysUntil(paidThrough(c));
   return left !== null && left <= RENEWAL_WINDOW_DAYS;
 };
 
 // Workspaces whose end date is within the reminder window and not yet reminded for that end date.
 export const needsReminder = (c) => {
   if (!isActive(c) || c.renewal) return false;
-  const left = daysUntil(c.endDate);
+  const left = daysUntil(paidThrough(c));
   if (left === null || left > REMINDER_DAYS_BEFORE_END) return false;
-  return c.reminderSentFor !== c.endDate;
+  return c.reminderSentFor !== paidThrough(c);
 };
 
 export const statusMeta = (c) => {
@@ -97,17 +106,21 @@ export const applyRenewal = (c, verifiedOn, seatNos) => {
     seatNos: Array.isArray(c.seatNos) ? c.seatNos : [],
     payment: c.payment || null,
   };
+  // Monthly payment inside a longer booking: the booking dates stay, only the paid-up period moves
+  const inst = !!r.instalment;
   return {
     ...c,
     history: [...(c.history || []), prev],
     cycle: (c.cycle || 1) + 1,
-    startDate: r.startDate,
-    endDate: r.endDate,
+    startDate: inst ? c.startDate : r.startDate,
+    endDate: inst ? c.endDate : r.endDate,
     seats: String(r.newSeats),
     seatNos: Array.isArray(seatNos) ? seatNos : (Array.isArray(c.seatNos) ? c.seatNos : []),
     status: 'approved',
     paymentStatus: 'paid',
-    payment: { ...r.payment, verifiedOn },
+    payment: inst
+      ? { ...r.payment, periodFrom: (r.payment && r.payment.periodFrom) || r.startDate, periodTo: (r.payment && r.payment.periodTo) || r.endDate, verifiedOn }
+      : { ...r.payment, verifiedOn },
     renewal: null,
     reminderSentFor: null,
   };
@@ -421,3 +434,9 @@ export const pullBackVerification = (c) => {
   }
   return { ...c, status: 'pending', paymentStatus: 'submitted', payment: pay, reminderSentFor: null };
 };
+
+// Deposit refund when the member leaves: 'pending' until StartupTN pays it back and records it
+export const depositHeld = (c) => !!(c && c.deposit && (c.deposit.status === 'verified' || c.deposit.status === 'part') && parseFloat(c.deposit.amount) > 0);
+export const withExitRefund = (c) => depositHeld(c)
+  ? { ...c, deposit: { ...c.deposit, refund: (c.deposit.refund && c.deposit.refund.status === 'refunded') ? c.deposit.refund : { status: 'pending', amount: parseFloat(c.deposit.amount) || 0, requestedOn: new Date().toLocaleString() } } }
+  : c;

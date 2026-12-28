@@ -10,7 +10,7 @@ import { INVOICE, hubCode, buildInvoice, invoiceBase64, downloadInvoice, taxable
 import SmartCardNote from './SmartCardNote';
 import { mailEnabled, reserveInvoiceNo, sendInvoiceMail, sendPaymentConfirmation, sendAdminEmail, issueAgreement, sendSignedAgreement, checkSmartCard, getSignatures } from './mailer';
 import {
-  daysUntil, formatDate, needsReminder, applyRenewal, statusMeta, isActive, isPaid, needsApproval,
+  daysUntil, formatDate, needsReminder, applyRenewal, paidThrough, isInstalment, withExitRefund, depositHeld, statusMeta, isActive, isPaid, needsApproval,
   companyKey, monthKeyOf, monthLabel, latestActivity, hallDateInfo, RENEWAL_WINDOW_DAYS,
   DISTRICTS, CLOSED_HUBS, coworkDistricts, hallDistrict, hallLabel, HALL_KINDS, REGIONAL_HALLS, districtOf, seatsOf, seatPoolOf, seatOccupancy, vacantSeats, holdsSeats, planInitialSeats,
   PAYMENT_MODES, rentDueFor, monthEnd, PERIOD_MONTHS, AGREEMENT, agreementTypeOf, termText, hasSmartCard, smartCardNonDpiit, ratePerSeat, monthlyRent, depositDue, needsDeposit, depositStatus,
@@ -263,7 +263,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       verify: ((c.status === 'pending' && !needsApproval(c)) || !!c.renewal) && payState === 'submitted',
       awaiting: (c.status === 'pending' && !needsApproval(c) && !isPaid(c) && c.paymentStatus !== 'submitted') || (!!c.renewal && c.renewal.paymentStatus === 'unpaid'),
       // Stays flagged from 7 days before the end date until the renewal is completed (end date moves) or the member exits
-      renewal: !!c.renewal || (isActive(c) && daysUntil(c.endDate) !== null && daysUntil(c.endDate) <= RENEWAL_WINDOW_DAYS),
+      renewal: !!c.renewal || (isActive(c) && daysUntil(paidThrough(c)) !== null && daysUntil(paidThrough(c)) <= RENEWAL_WINDOW_DAYS),
       invoice: needsInvoice('cowork', c)
     };
   };
@@ -1000,7 +1000,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     if (!(parseFloat(pay.amount) > 0)) { alert('This booking has no verified payment amount.'); return; }
     setInvBusy(c.id);
     try {
-      const r = await rentInvoice(c, pay, c.startDate || pay.periodFrom, c.endDate || pay.periodTo, c.seats);
+      const r = await rentInvoice(c, pay, pay.periodFrom || c.startDate, pay.periodTo || c.endDate, c.seats);
       alert(invoiceNote(r, c));
     } finally { setInvBusy(''); }
   };
@@ -1033,10 +1033,11 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     } else {
       const b = coworkBuyer(rec);
       const seats = parseInt(rec.seats, 10) || 0;
-      const months = Math.max(parseInt((/(\d+)\s*month/.exec(termText(rec.startDate, rec.endDate)) || [])[1], 10) || 1, 1);
+      const pf = (rec.payment && rec.payment.periodFrom) || rec.startDate, pt = (rec.payment && rec.payment.periodTo) || rec.endDate;
+      const months = Math.max(parseInt((/(\d+)\s*month/.exec(termText(pf, pt)) || [])[1], 10) || 1, 1);
       const gross = r2(hubRate(rec) * seats * months);
       base = { name: b.name, address: b.address, gstin: b.gstin, title: 'Rental - Co Working Space',
-        details: `Co Working Space - ${seats} seat${seats === 1 ? '' : 's'}\n${dmy(rec.startDate)} to ${dmy(rec.endDate)}\nStartupTN-${hub} Hub`,
+        details: `Co Working Space - ${seats} seat${seats === 1 ? '' : 's'}\n${dmy(pf)} to ${dmy(pt)}\nStartupTN-${hub} Hub`,
         amount: gross || '', discount: smartCardOk(rec) && gross ? r2(gross * AGREEMENT.SMARTCARD_PCT / 100) : '' };
       // Payment already verified: start from what was actually paid (GST-inclusive), with its discount and reference(s)
       const pay = rec.payment || {};
@@ -1478,6 +1479,21 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     alert(`Agreement ${r.agreementNo} created and saved in Drive.` + (m.emailOn ? (r.emailed ? `\nEmailed to ${c.email}.` : `\nEmail could not be sent (${r.emailError || 'unknown'}). Open the PDF from the booking card and send it manually.`) : ''));
   };
 
+  // Deposit refund after exit: record how much was paid back, when and how
+  const recordRefund = async (c) => {
+    const dep = c.deposit || {};
+    const amt = prompt(`Deposit refunded to ${c.company || c.name} (Rs). Deposit held: ${dep.refund ? dep.refund.amount : dep.amount}. Deduct any dues before refunding.`, String(dep.refund ? dep.refund.amount : dep.amount || ''));
+    if (amt === null) return;
+    const n = parseFloat(amt);
+    if (!(n >= 0)) { alert('Please enter the amount refunded.'); return; }
+    const date = prompt('Date refunded (YYYY-MM-DD):', new Date().toISOString().split('T')[0]);
+    if (!date) return;
+    const mode = prompt('Mode (e.g. Bank transfer / UPI / Cheque):', 'Bank transfer') || '';
+    const reference = prompt('Transaction / reference number (optional):', '') || '';
+    try { await saveCowork({ ...c, deposit: { ...dep, refund: { ...(dep.refund || {}), status: 'refunded', paidAmount: n, refundedOn: date, mode, reference } } }); }
+    catch (e) { console.error(e); alert('Error saving the refund!'); }
+  };
+
   // Admin 'Mark Exited': ask for the exit date, then record it
   const adminExit = (c) => setExitModal({ c, date: new Date().toISOString().split('T')[0], note: '' });
 
@@ -1485,18 +1501,19 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     const { c, date, note } = exitModal;
     if (!date) { alert('Please select the exit date.'); return; }
     try {
-      await saveCowork({ ...c, status: 'exited', exitDate: date, exitedOn: new Date().toLocaleString(), exitNote: note.trim(), renewal: null });
+      await saveCowork(withExitRefund({ ...c, status: 'exited', exitDate: date, exitedOn: new Date().toLocaleString(), exitNote: note.trim(), renewal: null }));
       setExitModal(null);
     } catch (error) { console.error(error); alert('Error recording exit!'); }
   };
 
   // Reminder is due REMINDER_DAYS_BEFORE_END (2) days before the end date.
   const sendRenewalReminder = async (c) => {
-    const left = daysUntil(c.endDate);
-    const when = left < 0 ? `ended on ${formatDate(c.endDate)}` : left === 0 ? 'ends today' : `ends on ${formatDate(c.endDate)} (${left} day${left === 1 ? '' : 's'} left)`;
+    const due = paidThrough(c);
+    const left = daysUntil(due);
+    const when = left < 0 ? `ended on ${formatDate(due)}` : left === 0 ? 'ends today' : `ends on ${formatDate(due)} (${left} day${left === 1 ? '' : 's'} left)`;
     sendEmail(c.email, `Coworking space ${left < 0 ? 'ended' : 'ending soon'} - please confirm renewal (${c.id})`,
       `Dear ${c.name},\n\nYour coworking space for ${c.company} ${when}.\n\nCoworking ID: ${c.id}\nCurrent period: ${formatDate(c.startDate)} to ${formatDate(c.endDate)}\nSeats: ${c.seats}\n\nPlease let us know whether you wish to continue:\n${portalLink(c.id)}\n\nOn that page you can:\n- Continue the space (reconfirm and pay) or exit\n- Confirm your existing members and remove anyone who is leaving\n- Confirm the number of new members joining\n\nBest regards,\nStartupTN Team`);
-    try { await saveCowork({ ...c, reminderSentFor: c.endDate, reminderSentOn: new Date().toLocaleString() }); }
+    try { await saveCowork({ ...c, reminderSentFor: paidThrough(c), reminderSentOn: new Date().toLocaleString() }); }
     catch (error) { console.error(error); }
   };
 
@@ -1565,8 +1582,12 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Seats:</strong> {c.seats} | <strong>Cycle:</strong> {c.cycle || 1} | <strong>Members:</strong> {activeMembersCount(c.id)}</p>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>District:</strong> {districtOf(c)}{holdsSeats(c) && <> | <strong>Seat nos:</strong> {seatsOf(c).length ? seatsOf(c).join(', ') : <span style={{ color: '#b45309' }}>not allocated yet</span>}</>}</p>
             <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Period:</strong> {formatDate(c.startDate)} → {formatDate(c.endDate)}{isActiveRec(c) && daysUntil(c.endDate) !== null && daysUntil(c.endDate) <= 7 ? <span style={{ color: daysUntil(c.endDate) < 0 ? '#dc2626' : '#b7791f', fontWeight: '600' }}> ({daysUntil(c.endDate) < 0 ? 'ended' : daysUntil(c.endDate) + 'd left'})</span> : null}</p>
+            {isInstalment(c) && isActiveRec(c) && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Paid up to:</strong> {formatDate(paidThrough(c))} <span style={{ fontSize: '0.85rem' }}>(monthly payments within the booking; next payment reminder goes before this date)</span></p>}
             {(c.query || (c.renewal && c.renewal.query)) && (() => { const q = c.renewal && c.renewal.query ? c.renewal.query : c.query; return <p style={{ margin: '0.25rem 0', padding: '0.4rem 0.7rem', borderRadius: '8px', background: 'rgba(245,166,35,0.15)', color: '#92600a', fontSize: '0.9rem' }}>⚠ <strong>{q.kind === 'balance' ? `Balance ₹${inr(q.balance)} pending` : 'Query open'}</strong> since {formatDate((q.raisedOn || '').slice(0, 10))}: {q.text} <em>(waiting for the client)</em></p>; })()}
             {c.deposit && c.deposit.status === 'part' && <p style={{ margin: '0.25rem 0', padding: '0.4rem 0.7rem', borderRadius: '8px', background: 'rgba(245,166,35,0.15)', color: '#92600a', fontSize: '0.9rem' }}>⚠ <strong>Deposit balance ₹{inr(c.deposit.balance)} pending</strong> (received ₹{inr(c.deposit.amount)} of ₹{inr(depositDue(c))})</p>}
+            {c.status === 'exited' && c.deposit && c.deposit.refund && (c.deposit.refund.status === 'refunded'
+              ? <p style={{ margin: '0.25rem 0', padding: '0.4rem 0.7rem', borderRadius: '8px', background: 'rgba(5,150,105,0.1)', color: '#047857', fontSize: '0.9rem' }}>✔ <strong>Deposit refunded</strong> ₹{inr(c.deposit.refund.paidAmount || c.deposit.refund.amount)} on {formatDate(c.deposit.refund.refundedOn)}{c.deposit.refund.mode ? ` via ${c.deposit.refund.mode}` : ''}{c.deposit.refund.reference ? ` (Ref ${c.deposit.refund.reference})` : ''}</p>
+              : <p style={{ margin: '0.25rem 0', padding: '0.4rem 0.7rem', borderRadius: '8px', background: 'rgba(245,166,35,0.15)', color: '#92600a', fontSize: '0.9rem' }}>⚠ <strong>Deposit refund pending: ₹{inr(c.deposit.refund.amount)}</strong> <button onClick={() => recordRefund(c)} style={{ marginLeft: '0.5rem', padding: '0.25rem 0.8rem', borderRadius: '6px', border: '1px solid #F5A623', background: 'white', color: '#92600a', cursor: 'pointer', fontWeight: '600' }}>Record refund</button></p>)}
             {c.payment && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Payment:</strong> ₹{c.payment.amount} via {c.payment.mode} — Ref {c.payment.reference} {c.paymentStatus === 'paid' || c.payment.verifiedOn ? '✔ verified' : '(to verify)'}</p>}
             {c.renewal && (
               <p style={{ color: '#7c3aed', margin: '0.5rem 0', padding: '0.5rem', background: '#F5F3FF', borderRadius: '4px' }}>
@@ -1588,7 +1609,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               </p>
             ))}
             {c.status === 'exited' && (c.exitDate || c.exitedOn) && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Exit date:</strong> {c.exitDate ? formatDate(c.exitDate) : c.exitedOn}{c.exitNote ? ` — ${c.exitNote}` : ''}</p>}
-            {c.reminderSentFor === c.endDate && c.reminderSentOn && <p style={{ color: '#6b7280', margin: '0.25rem 0', fontSize: '0.85rem' }}>📧 Renewal reminder sent {c.reminderSentOn}</p>}
+            {c.reminderSentFor === paidThrough(c) && c.reminderSentOn && <p style={{ color: '#6b7280', margin: '0.25rem 0', fontSize: '0.85rem' }}>📧 Renewal reminder sent {c.reminderSentOn}</p>}
             <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><strong>GSTIN:</strong> {c.gstin || <span style={{ color: '#9ca3af' }}>Not provided</span>}</p>
             {c.smartCard && <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><strong>Smart Card No:</strong> {c.smartCard} {smartCardOk(c) ? <span style={{ color: '#047857' }}>✔ DPIIT, concession applies</span> : smartCardNonDpiit(c) ? <span style={{ color: '#b45309' }}>Non-DPIIT, no concession</span> : <span style={{ color: '#b45309' }}>⚠ not verified <button onClick={() => recheckCard(c)} style={{ marginLeft: '0.4rem', padding: '0.15rem 0.6rem', border: '1px solid #F5A623', background: '#FFFBEB', color: '#b45309', borderRadius: '6px', cursor: 'pointer', fontSize: '0.8rem' }}>Check now</button></span>}</p>}
             {c.address && <p style={{ color: '#1f2937', margin: '0.25rem 0' }}><strong>Address:</strong> {c.address}</p>}
@@ -1622,8 +1643,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               {c.status === 'pending' && !needsVerify && (
                 <button onClick={() => { const m = prompt('Rejection reason:'); if (m) updateCowork(c.id, 'rejected', m); }} style={badBtn}><XCircle size={18} style={{ verticalAlign: 'middle' }} /> Reject Request</button>
               )}
-              {isActiveRec(c) && daysUntil(c.endDate) !== null && daysUntil(c.endDate) <= 7 && !c.renewal && (
-                <button onClick={() => sendRenewalReminder(c)} style={{ ...okBtn, color: '#b7791f', borderColor: '#F5A623', background: 'rgba(245,166,35,0.1)' }}>📧 {c.reminderSentFor === c.endDate ? 'Resend' : 'Send'} renewal reminder</button>
+              {isActiveRec(c) && daysUntil(paidThrough(c)) !== null && daysUntil(paidThrough(c)) <= 7 && !c.renewal && (
+                <button onClick={() => sendRenewalReminder(c)} style={{ ...okBtn, color: '#b7791f', borderColor: '#F5A623', background: 'rgba(245,166,35,0.1)' }}>📧 {c.reminderSentFor === paidThrough(c) ? 'Resend' : 'Send'} {isInstalment(c) ? 'payment' : 'renewal'} reminder</button>
               )}
               {holdsSeats(c) && (
                 <button onClick={() => openSeatModal(c, 'edit')} style={{ ...okBtn, color: '#2B4C7E', borderColor: '#93c5fd', background: 'rgba(147,197,253,0.2)' }}>🪑 {seatsOf(c).length ? 'Change seats' : 'Allocate seats'}</button>
@@ -3003,10 +3024,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       <div style={{ background: '#FFFBEB', border: '2px solid #F5A623', borderRadius: '10px', padding: '1rem 1.5rem', marginBottom: '1.5rem' }}>
         <h3 style={{ color: '#b7791f', margin: '0 0 0.75rem', fontWeight: '700' }}>⏰ Renewal reminders due ({dueReminders.length})</h3>
         {dueReminders.map(c => {
-          const left = daysUntil(c.endDate);
+          const left = daysUntil(paidThrough(c));
           return (
             <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', padding: '0.5rem 0', borderTop: '1px solid #fde68a' }}>
-              <span style={{ color: '#1f2937' }}><strong>{c.company}</strong> ({c.id}) — ends {formatDate(c.endDate)} <span style={{ color: left < 0 ? '#dc2626' : '#b7791f', fontWeight: '600' }}>{left < 0 ? `(ended ${-left}d ago)` : left === 0 ? '(today)' : `(${left}d left)`}</span></span>
+              <span style={{ color: '#1f2937' }}><strong>{c.company}</strong> ({c.id}) — {isInstalment(c) ? 'paid up to' : 'ends'} {formatDate(paidThrough(c))} <span style={{ color: left < 0 ? '#dc2626' : '#b7791f', fontWeight: '600' }}>{left < 0 ? `(ended ${-left}d ago)` : left === 0 ? '(today)' : `(${left}d left)`}</span></span>
               <button onClick={() => sendRenewalReminder(c)} style={{ ...btn, padding: '0.4rem 1rem', background: '#F5A623' }}>Send reminder</button>
             </div>
           );
