@@ -70,3 +70,4 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 
 - Members screen, its export and the dashboard member counts include only members of approved (or later exited) bookings; members of requests waiting for approval are hidden until approved.
 - Members screen lists only companies with an approved (or later exited) booking; pending/rejected requests stay in the Coworking tab.
+- Hub managers now see their own hub's visitors (they were being cleared on login). Members list: active companies first, then exited.

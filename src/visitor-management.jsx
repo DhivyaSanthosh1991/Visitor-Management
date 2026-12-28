@@ -311,7 +311,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     setBookings(p => p.filter(b => (normDistrict(b.district) || hallDistrict(hallList.find(h => h.id === b.hallId))) === hubOf));
     setCoworking(p => p.filter(c => districtOf(c) === hubOf));
     setCoworkingMembers(p => p.filter(m => cowIds.has(m.bookingId)));
-    setVisitors([]); setEvents(p => p.filter(e => (normDistrict(e.district) || 'Chennai') === hubOf)); setFeedbacks([]); setMonthlyArchives([]);
+    setVisitors(p => p.filter(v => (normDistrict(v.district) || 'Chennai') === hubOf)); setEvents(p => p.filter(e => (normDistrict(e.district) || 'Chennai') === hubOf)); setFeedbacks([]); setMonthlyArchives([]);
     setSeatMapDistrict(hubOf);
     setHForm(f => ({ ...f, district: hubOf }));
     // eslint-disable-next-line react-hooks/exhaustive-deps

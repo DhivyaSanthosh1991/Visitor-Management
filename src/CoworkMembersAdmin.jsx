@@ -53,7 +53,7 @@ const CoworkMembersAdmin = ({ coworking, members: allMembers, setMembers, styles
     entries.forEach((e) => { (months[e.key] ||= []).push(e); });
     const monthList = Object.keys(months).sort().reverse().map((k) => ({ key: k, entries: months[k].sort((a, b) => idNum(b.b.id) - idNum(a.b.id) || b.cycle - a.cycle) }));
     return { key, district: districtOf(bs[0]), name, bs, team, seats, requestedSeats, unapproved, state, liveTeam, monthList };
-  }).sort((a, b) => a.district.localeCompare(b.district) || a.name.localeCompare(b.name));
+  }).sort((a, b) => a.district.localeCompare(b.district) || ((a.state === 'active' ? 0 : 1) - (b.state === 'active' ? 0 : 1)) || a.name.localeCompare(b.name));
 
   // Totals follow the current coworking details: only members of approved, running bookings are counted
   const activeCompanies = list.filter((g) => g.state === 'active').length;
