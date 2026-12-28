@@ -419,6 +419,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
                 </span>
               )}
             </p>
+            {rec.name && <p style={{ margin: '0.25rem 0 0', color: '#1f2937' }}><strong>Contact person:</strong> {[rec.prefix, rec.name].filter(Boolean).join(' ')}{rec.designation ? `, ${rec.designation}` : ''}</p>}
             <p style={{ margin: '0.25rem 0 0', color: '#1f2937' }}>
               <strong>District:</strong> {districtOf(rec)} &nbsp;|&nbsp; <strong>Seats:</strong> {rec.seats}{seatsOf(rec).length > 0 && <> ({seatsOf(rec).join(', ')})</>} &nbsp;|&nbsp; <strong>Members registered:</strong> {team.length} &nbsp;|&nbsp; <strong>Cycle:</strong> {rec.cycle || 1}
             </p>

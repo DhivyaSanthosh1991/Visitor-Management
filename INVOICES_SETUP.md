@@ -57,3 +57,5 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 - Hub links: `https://visitors.startuptn.in/?hub=Coimbatore` opens the visitor form with the hub fixed. QR PNGs are in `public/qr/` (one per hub) and downloadable from Visitors > "Visitor links and QR codes".
 - Note: hub scoping is in the screen only; Firestore rules are not yet restricting hubs.
 - Fix: hub managers were redirected away from the Visitors tab; now allowed.
+- Client portal summary now shows the contact person (name, designation) under the company.
+- Client portal summary now shows the contact person (name, designation) under the company.
