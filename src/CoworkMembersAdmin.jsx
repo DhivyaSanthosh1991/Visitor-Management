@@ -23,7 +23,7 @@ const CoworkMembersAdmin = ({ coworking, members: allMembers, setMembers, styles
   const approvedIds = new Set(coworking.filter((c) => c.status === 'approved' || c.status === 'exited').map((c) => c.id));
   const members = allMembers.filter((m) => approvedIds.has(m.bookingId));
 
-  const bookings = [...coworking].filter((c) => c.company).sort((a, b) => idNum(b.id) - idNum(a.id));
+  const bookings = [...coworking].filter((c) => c.company && approvedIds.has(c.id)).sort((a, b) => idNum(b.id) - idNum(a.id));
   const groups = {};
   bookings.forEach((b) => { (groups[companyKey(b.company) + '|' + districtOf(b)] ||= []).push(b); });
 
@@ -63,8 +63,7 @@ const CoworkMembersAdmin = ({ coworking, members: allMembers, setMembers, styles
   const FILTERS = [
     { k: '', l: 'All', n: list.length, c: '#2B4C7E', bg: '#EFF6FF' },
     { k: 'active', l: 'Active', n: activeCompanies, c: '#059669', bg: '#D1FAE5' },
-    { k: 'unapproved', l: 'Awaiting approval', n: awaitingCompanies, c: '#0f766e', bg: '#CCFBF1' },
-    { k: 'closed', l: 'Exited / Rejected', n: closedCompanies, c: '#6b7280', bg: '#E5E7EB' }
+    { k: 'closed', l: 'Exited', n: closedCompanies, c: '#6b7280', bg: '#E5E7EB' }
   ];
   const matchesState = (g) => !stateFilter || (stateFilter === 'closed' ? (g.state === 'closed' || g.state === 'rejected') : g.state === stateFilter);
   const TONE = {
@@ -105,7 +104,7 @@ const CoworkMembersAdmin = ({ coworking, members: allMembers, setMembers, styles
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
           <h2 style={{ color: '#2B4C7E', fontWeight: '700', margin: 0 }}>Coworking Members ({activeMemberTotal}) — {activeCompanies} active compan{activeCompanies === 1 ? 'y' : 'ies'}</h2>
-          <p style={{ margin: '0.35rem 0 0', color: '#6b7280', fontSize: '0.8rem' }}>Counts follow the current coworking details: members of exited, rejected or not-yet-approved bookings are not included.</p>
+          <p style={{ margin: '0.35rem 0 0', color: '#6b7280', fontSize: '0.8rem' }}>Only approved companies are listed here. Requests waiting for approval stay in the Coworking tab until you approve them.</p>
         </div>
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
           <div style={{ position: 'relative' }}>

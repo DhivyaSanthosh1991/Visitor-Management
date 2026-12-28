@@ -69,3 +69,4 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 - Needs Code.gs redeployed as a New version (reminder emails). Hub managers see the same.
 
 - Members screen, its export and the dashboard member counts include only members of approved (or later exited) bookings; members of requests waiting for approval are hidden until approved.
+- Members screen lists only companies with an approved (or later exited) booking; pending/rejected requests stay in the Coworking tab.
