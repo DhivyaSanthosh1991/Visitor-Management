@@ -67,3 +67,5 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
   - the invoice dialog and invoice use the payment period (e.g. 1 month) and not the whole booking.
 - Exit (by client or by admin "Mark Exited") with a deposit held marks it "Deposit refund pending". Admin clicks "Record refund" (amount, date, mode, reference) on the exited card.
 - Needs Code.gs redeployed as a New version (reminder emails). Hub managers see the same.
+
+- Members screen, its export and the dashboard member counts include only members of approved (or later exited) bookings; members of requests waiting for approval are hidden until approved.

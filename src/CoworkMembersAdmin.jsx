@@ -12,12 +12,16 @@ const idNum = (id) => {
 };
 
 // Admin view: one card per company (same company merged), month-wise entries inside.
-const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToExcel }) => {
+const CoworkMembersAdmin = ({ coworking, members: allMembers, setMembers, styles, exportToExcel }) => {
   const { card, btn, inp } = styles;
   const [open, setOpen] = useState(null);
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState('');
   const [hub, setHub] = useState('');
+
+  // Members count only once their booking is approved (a pending request is not yet part of the co-working space)
+  const approvedIds = new Set(coworking.filter((c) => c.status === 'approved' || c.status === 'exited').map((c) => c.id));
+  const members = allMembers.filter((m) => approvedIds.has(m.bookingId));
 
   const bookings = [...coworking].filter((c) => c.company).sort((a, b) => idNum(b.id) - idNum(a.id));
   const groups = {};
@@ -88,7 +92,7 @@ const CoworkMembersAdmin = ({ coworking, members, setMembers, styles, exportToEx
             <td style={td}>{m.maritalStatus || '—'}</td><td style={td}>{m.bloodGroup || '—'}</td><td style={td}>{m.fatherName}</td>
             <td style={{ ...td, minWidth: '120px' }}>{m.permanentAddress}</td><td style={{ ...td, minWidth: '120px' }}>{m.communicationAddress || '—'}</td><td style={{ ...td, minWidth: '120px' }}>{m.officeAddress || '—'}</td>
             <td style={td}>
-              <button onClick={async () => { if (confirm('Delete?')) { try { await deleteCoworkingMember(m.firebaseId); setMembers(members.filter((x) => x.firebaseId !== m.firebaseId)); } catch (e) { alert('Error!'); } } }}
+              <button onClick={async () => { if (confirm('Delete?')) { try { await deleteCoworkingMember(m.firebaseId); setMembers((prev) => prev.filter((x) => x.firebaseId !== m.firebaseId)); } catch (e) { alert('Error!'); } } }}
                 style={{ padding: '0.35rem 0.6rem', background: 'rgba(220,38,38,0.1)', color: '#dc2626', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Trash2 size={14} /></button>
             </td>
           </tr>))}</tbody>

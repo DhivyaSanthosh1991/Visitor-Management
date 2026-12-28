@@ -3493,7 +3493,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       ['Hall bookings', bookings.length + arcB, bookings.length, `Approved: ${approvedBookings.length}`],
       ['Coworking', coworking.length + arcC, coworking.length, `Approved: ${approvedCowork.length}`],
       ['Events', events.length, '', `Registrations: ${events.reduce((t, e) => t + (e.regs?.length || 0), 0)}`],
-      ['Members registered', coworkingMembers.length, '', ''],
+      ['Members registered', coworkingMembers.filter(m => coworking.some(c => c.id === m.bookingId && (c.status === 'approved' || c.status === 'exited'))).length, '', ''],
       ['Feedback responses', feedbacks.length, '', avgRating ? `Average rating: ${avgRating}` : 'No ratings yet'],
       [],
       ['Occupancy & approval', 'Value'],
@@ -3547,7 +3547,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           { icon:'🏢', label:'Hall Bookings',      value:bookings.length+arcB,   sub:`Approved: ${approvedBookings.length}`,             color:'#059669' },
           { icon:'🪑', label:'Coworking',          value:coworking.length+arcC,  sub:`Approved: ${approvedCowork.length}`,              color:'#7c3aed' },
           { icon:'📅', label:'Events',             value:events.length,          sub:`Registrations: ${events.reduce((s,e)=>s+(e.regs?.length||0),0)}`, color:'#F5A623' },
-          { icon:'👤', label:'Members Registered', value:coworkingMembers.length, sub:'coworking members',                              color:'#0891b2' },
+          { icon:'👤', label:'Members Registered', value:coworkingMembers.filter(m => coworking.some(c => c.id === m.bookingId && (c.status === 'approved' || c.status === 'exited'))).length, sub:'coworking members',                              color:'#0891b2' },
           { icon:'💬', label:'Feedback',           value:feedbacks.length,       sub:avgRating?`Avg: ${avgRating} ⭐`:'No ratings yet', color:'#dc2626' },
         ].map(item=>(
           <div key={item.label} style={statCard}>
