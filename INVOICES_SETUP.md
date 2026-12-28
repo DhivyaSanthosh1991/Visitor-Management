@@ -48,3 +48,11 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 ## Short payment and queries
 - The admin verify window shows rent due (monthly rent + GST x months of the period), the amount received and any shortfall. Buttons: "Part payment: ask for the balance" (client then pays only the balance; the amounts and references are added together) and "Raise a query: does not match the bank credit" (client corrects and resubmits). Both email the client and leave the record as awaiting payment, with the query shown on the admin card and a "Payment pending" box on the client page. Answered queries are kept in the record (queries list).
 - A deposit received that is less than 2 months' rent: "Part payment: ask balance" next to Verify Deposit; the client page then shows the deposit balance to pay.
+
+## Visitor entry by hub (28 Dec 2026)
+- Visitor form (public and admin) now asks "Hub / District". Saved as `district` on the visitor.
+- Old visitors without a district are shown under Chennai.
+- Admin sees all visitors with hub chips (counts) and a Hub column; export names the hub.
+- Hub managers now have a Visitors tab showing only their hub (no delete).
+- Hub links: `https://visitors.startuptn.in/?hub=Coimbatore` opens the visitor form with the hub fixed. QR PNGs are in `public/qr/` (one per hub) and downloadable from Visitors > "Visitor links and QR codes".
+- Note: hub scoping is in the screen only; Firestore rules are not yet restricting hubs.

@@ -85,7 +85,10 @@ const [bookingStatusFilter, setBookingStatusFilter] = useState('all');
 const [coworkingSearch, setCoworkingSearch] = useState('');
 const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   
-  const [vForm, setVForm] = useState({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', accompanying: [] });
+  const lastHub = () => { try { const q = new URLSearchParams(window.location.search).get('hub'); const m = q && DISTRICTS.find(d => d.toLowerCase() === q.trim().toLowerCase()); return m || hubOf || localStorage.getItem('vms_visitor_hub') || ''; } catch (e) { return hubOf || ''; } };
+  const hubLink = (() => { try { const q = new URLSearchParams(window.location.search).get('hub'); return (q && DISTRICTS.find(d => d.toLowerCase() === q.trim().toLowerCase())) || ''; } catch (e) { return ''; } })();
+  const [visitorHub, setVisitorHub] = useState('');
+  const [vForm, setVForm] = useState({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', district: lastHub(), accompanying: [] });
   const [eForm, setEForm] = useState({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '', district: hubOf || 'Chennai' });
   const [hForm, setHForm] = useState({ name: '', capacity: '', avail: 'available', district: hubOf || 'Chennai', kind: '' });
   const [bForm, setBForm] = useState({ 
@@ -197,9 +200,11 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   // ✅ FIX: Filter functions MOVED OUTSIDE exportToExcel
   const getFilteredVisitors = () => {
     return visitors.filter(v => {
+      const vh = normDistrict(v.district) || 'Chennai';
+      if (hubOf ? vh !== hubOf : (visitorHub && vh !== visitorHub)) return false;
       const accText = (Array.isArray(v.accompanying) ? v.accompanying : [])
         .map(a => `${a.name || ''} ${a.company || ''} ${a.countryCode || ''}${a.phone || ''}`).join(' ');
-      const haystack = [v.id, v.prefix, v.name, v.email, v.phone, v.fullPhone, v.company, v.purpose, v.toMeet, v.time, accText]
+      const haystack = [v.id, v.prefix, v.name, v.email, v.phone, v.fullPhone, v.company, v.purpose, v.toMeet, v.time, v.district, accText]
         .map(x => String(x ?? '').toLowerCase()).join(' | ');
       const terms = visitorSearch.toLowerCase().trim().split(/\s+/).filter(Boolean);
       const matchesSearch = terms.every(t => haystack.includes(t));
@@ -350,6 +355,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     if (id) { setPortalId(id.trim().toUpperCase()); setTab('cowork-manage'); }
     const iv = new URLSearchParams(window.location.search).get('invoice');
     if (iv) { setInvLookup(l => ({ ...l, id: iv.trim().toUpperCase() })); setTab('h-book'); }
+    // Hub QR codes open the visitor form with the district already filled: /?hub=Coimbatore
+    if (new URLSearchParams(window.location.search).get('hub')) setTab('v-entry');
   }, []);
 
   // Load data from Firebase
@@ -444,6 +451,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       alert('Please enter a valid 10-digit mobile number');
       return;
     }
+    if (!vForm.district) { alert('Please choose the hub / district you are visiting.'); return; }
+    try { localStorage.setItem('vms_visitor_hub', vForm.district); } catch (e) {}
     
     try {
       const fresh = editV ? visitors : await getVisitors();
@@ -472,7 +481,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         setVisitors([...visitors, { ...v, firebaseId: newVisitor.id }]);
       }
       
-      setVForm({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', accompanying: [] }); 
+      setVForm({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', district: lastHub(), accompanying: [] }); 
       setEditV(null); 
       
       if (!isAdmin) { 
@@ -1861,7 +1870,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           </>
         ) : (
           <>
-            {!hubOf && <button onClick={() => setTab('admin-v')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-v' ? '#2B4C7E' : 'transparent', color: tab === 'admin-v' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-v' ? '600' : '500', borderBottom: tab === 'admin-v' ? '3px solid #F5A623' : 'none' }}>Visitors</button>}
+            {<button onClick={() => setTab('admin-v')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-v' ? '#2B4C7E' : 'transparent', color: tab === 'admin-v' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-v' ? '600' : '500', borderBottom: tab === 'admin-v' ? '3px solid #F5A623' : 'none' }}>Visitors</button>}
             {<button onClick={() => setTab('admin-e')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-e' ? '#2B4C7E' : 'transparent', color: tab === 'admin-e' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-e' ? '600' : '500', borderBottom: tab === 'admin-e' ? '3px solid #F5A623' : 'none' }}>Events</button>}
             <button onClick={() => setTab('admin-h')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-h' ? '#2B4C7E' : 'transparent', color: tab === 'admin-h' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-h' ? '600' : '500', borderBottom: tab === 'admin-h' ? '3px solid #F5A623' : 'none' }}>Halls</button>
             <button onClick={() => setTab('admin-b')} style={{ padding: '0.75rem 1.5rem', background: tab === 'admin-b' ? '#2B4C7E' : 'transparent', color: tab === 'admin-b' ? '#ffffff' : '#6b7280', border: 'none', cursor: 'pointer', fontWeight: tab === 'admin-b' ? '600' : '500', borderBottom: tab === 'admin-b' ? '3px solid #F5A623' : 'none' }}>Bookings</button>
@@ -1904,7 +1913,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginBottom: '1.5rem' }}>Dashboard</h2>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
                   {[
-                    ...(hubOf ? [] : [{ t: 'Visitors', v: visitors.length, i: Users }, { t: 'Events', v: events.length, i: Calendar }]),
+                    ...(hubOf ? [{ t: 'Visitors', v: visitors.filter(v => (normDistrict(v.district) || 'Chennai') === hubOf).length, i: Users }] : [{ t: 'Visitors', v: visitors.length, i: Users }, { t: 'Events', v: events.length, i: Calendar }]),
                     { t: 'Pending Bookings', v: bookings.filter(b => b.status === 'pending').length, i: Building },
                     { t: 'Coworking Awaiting Approval', v: coworking.filter(needsApproval).length, i: Briefcase },
                     { t: 'Coworking Pending Payment', v: coworking.filter(c => c.status === 'pending' && !needsApproval(c)).length, i: Briefcase },
@@ -1925,7 +1934,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 {tab === 'v-entry' && (
   <div style={card}>
     <button onClick={() => setTab('home')} style={{ ...btn, marginBottom: '1rem' }}>← Back</button>
-    <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginBottom: '1.5rem' }}>Visitor Registration</h2>
+    <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginBottom: '1.5rem' }}>Visitor Registration{hubLink ? ` - StartupTN ${hubLink} Hub` : ''}</h2>
     <form onSubmit={submitV} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
       <div>
         <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Name *</label>
@@ -1939,6 +1948,13 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       <div>
         <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Email *</label>
         <input type="email" value={vForm.email} onChange={(e) => setVForm({ ...vForm, email: e.target.value })} required style={inp} />
+      </div>
+      <div>
+        <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Hub / District *</label>
+        <select value={vForm.district || ''} onChange={(e) => setVForm({ ...vForm, district: e.target.value })} required disabled={!isAdmin && !!hubLink} style={inp}>
+          <option value="">Select the hub you are visiting</option>
+          {hubChoices.map(d => <option key={d} value={d}>{d}</option>)}
+        </select>
       </div>
       <div>
         <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Phone Number *</label>
@@ -2515,7 +2531,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
     <h2 style={{ color: '#2B4C7E', fontWeight: '700', margin: 0 }}>Visitor Management</h2>
     <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
-      {selectedVisitors.length > 0 && (
+      {!hubOf && selectedVisitors.length > 0 && (
         <button onClick={async () => {
           if (confirm(`Delete ${selectedVisitors.length} selected visitor(s)?`)) {
             try {
@@ -2530,7 +2546,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           <Trash2 size={16} /> Delete Selected ({selectedVisitors.length})
         </button>
       )}
-      <button onClick={() => exportToExcel(getFilteredVisitors(), 'StartupTN_Visitors')} style={{ ...btn, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+      <button onClick={() => exportToExcel(getFilteredVisitors().map(v => ({ ...v, district: normDistrict(v.district) || 'Chennai' })), hubOf ? `StartupTN_Visitors_${hubOf}` : (visitorHub ? `StartupTN_Visitors_${visitorHub}` : 'StartupTN_Visitors'))} style={{ ...btn, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
         <Download size={18} /> Export to Excel
       </button>
     </div>
@@ -2563,6 +2579,13 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       {['email', 'company', 'purpose', 'toMeet'].map(f => (
         <input key={f} type={f === 'email' ? 'email' : 'text'} placeholder={f === 'toMeet' ? 'To Meet' : f.charAt(0).toUpperCase() + f.slice(1)} value={vForm[f]} onChange={(e) => setVForm({ ...vForm, [f]: e.target.value })} required style={inp} />
       ))}
+      <div>
+        <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Hub / District *</label>
+        <select value={vForm.district || ''} onChange={(e) => setVForm({ ...vForm, district: e.target.value })} required style={inp}>
+          <option value="">Select the hub you are visiting</option>
+          {hubChoices.map(d => <option key={d} value={d}>{d}</option>)}
+        </select>
+      </div>
       <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: '0.5rem' }}>
         <input 
           type="text" 
@@ -2583,9 +2606,23 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         />
       </div>
       <button type="submit" style={{ ...btn, gridColumn: '1 / -1' }}>{editV ? 'Update' : 'Add'} Visitor</button>
-      {editV && <button type="button" onClick={() => { setEditV(null); setVForm({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', accompanying: [] }); }} style={{ ...btn, gridColumn: '1 / -1', background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>}
+      {editV && <button type="button" onClick={() => { setEditV(null); setVForm({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', district: lastHub(), accompanying: [] }); }} style={{ ...btn, gridColumn: '1 / -1', background: '#e5e7eb', color: '#1f2937' }}>Cancel</button>}
     </form>
-    <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>All Visitors ({getFilteredVisitors().length})</h3>
+    {!hubOf && <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', margin: '0.5rem 0 1rem' }}>
+      {['', ...DISTRICTS].map(d => <button key={d} onClick={() => setVisitorHub(d)} style={{ padding: '0.3rem 0.8rem', borderRadius: '999px', border: '1px solid #cbd5e1', background: visitorHub === d ? '#E0ECFF' : 'white', color: '#2B4C7E', cursor: 'pointer', fontWeight: visitorHub === d ? '700' : '500', fontSize: '0.85rem' }}>{d || 'All hubs'}{d ? ` (${visitors.filter(v => (normDistrict(v.district) || 'Chennai') === d).length})` : ` (${visitors.length})`}</button>)}
+    </div>}
+    <details style={{ margin: '0 0 1rem', background: '#EFF6FF', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '0.6rem 1rem' }}>
+      <summary style={{ cursor: 'pointer', color: '#2B4C7E', fontWeight: '600' }}>📱 Visitor links and QR codes{hubOf ? ` for ${hubOf}` : ' for each hub'}</summary>
+      <p style={{ color: '#6b7280', fontSize: '0.85rem', margin: '0.5rem 0' }}>Each link opens the visitor form with the hub already selected. Print the QR code for the reception desk.</p>
+      {hubChoices.map(d => { const link = `${window.location.origin}/?hub=${encodeURIComponent(d)}`; return (
+        <div key={d} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', padding: '0.4rem 0', borderTop: '1px solid #dbeafe' }}>
+          <strong style={{ width: '7rem', color: '#2B4C7E' }}>{d}</strong>
+          <code style={{ flex: 1, minWidth: '14rem', fontSize: '0.8rem', color: '#1f2937' }}>{link}</code>
+          <button onClick={() => { try { navigator.clipboard.writeText(link); alert('Link copied'); } catch (e) { prompt('Copy this link:', link); } }} style={{ padding: '0.3rem 0.7rem', background: 'white', border: '1px solid #93c5fd', borderRadius: '6px', color: '#2B4C7E', cursor: 'pointer' }}>Copy link</button>
+          <a href={`/qr/StartupTN-Visitor-QR-${d}.png`} download style={{ padding: '0.3rem 0.7rem', background: 'white', border: '1px solid #93c5fd', borderRadius: '6px', color: '#2B4C7E', textDecoration: 'none' }}>Download QR</a>
+        </div>); })}
+    </details>
+    <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>{hubOf ? `${hubOf} hub visitors` : (visitorHub ? `${visitorHub} hub visitors` : 'All Visitors')} ({getFilteredVisitors().length})</h3>
     {getFilteredVisitors().length > 0 ? (
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -2597,7 +2634,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                   else setSelectedVisitors([]);
                 }} checked={selectedVisitors.length === getFilteredVisitors().length && getFilteredVisitors().length > 0} />
               </th>
-              {['ID', 'Name', 'Email', 'Phone', 'Company', 'Purpose', 'To Meet', 'Date/Time', 'Actions'].map(h => <th key={h} style={{ padding: '0.75rem', textAlign: 'left', color: '#2B4C7E', fontWeight: '600' }}>{h}</th>)}
+              {['ID', 'Hub', 'Name', 'Email', 'Phone', 'Company', 'Purpose', 'To Meet', 'Date/Time', 'Actions'].map(h => <th key={h} style={{ padding: '0.75rem', textAlign: 'left', color: '#2B4C7E', fontWeight: '600' }}>{h}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -2626,6 +2663,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                     </div>
                   )}
                 </td>
+                <td style={{ padding: '0.75rem', color: '#2B4C7E', fontWeight: '600' }}>{normDistrict(v.district) || 'Chennai'}</td>
                 <td style={{ padding: '0.75rem', color: '#1f2937' }}>{v.prefix ? `${v.prefix}. ${v.name}` : v.name}</td>
                 <td style={{ padding: '0.75rem', color: '#6b7280' }}>{v.email}</td>
                 <td style={{ padding: '0.75rem', color: '#6b7280' }}>{v.fullPhone || v.phone}</td>
@@ -2634,8 +2672,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 <td style={{ padding: '0.75rem', color: '#1f2937' }}>{v.toMeet}</td>
                 <td style={{ padding: '0.75rem', color: '#6b7280', fontSize: '0.85rem' }}>{v.time}</td>
                 <td style={{ padding: '0.75rem' }}>
-                  <button onClick={() => { setEditV(v); setVForm({ prefix: v.prefix || 'Mr', name: v.name, email: v.email, phone: v.phone, countryCode: v.countryCode || '+91', company: v.company, purpose: v.purpose, toMeet: v.toMeet, accompanying: v.accompanying || [] }); }} style={{ padding: '0.5rem', marginRight: '0.5rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Edit2 size={16} /></button>
-                  <button onClick={async () => { 
+                  <button onClick={() => { setEditV(v); setVForm({ prefix: v.prefix || 'Mr', name: v.name, email: v.email, phone: v.phone, countryCode: v.countryCode || '+91', company: v.company, purpose: v.purpose, toMeet: v.toMeet, district: normDistrict(v.district) || 'Chennai', accompanying: v.accompanying || [] }); }} style={{ padding: '0.5rem', marginRight: '0.5rem', background: 'rgba(45, 74, 124, 0.1)', color: '#2B4C7E', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Edit2 size={16} /></button>
+                  {!hubOf && <button onClick={async () => { 
   if (confirm('Delete?')) {
     try {
       await deleteVisitor(v.firebaseId);
@@ -2645,7 +2683,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       alert('Error deleting!');
     }
   }
-}} style={{ padding: '0.5rem', background: 'rgba(220, 38, 38, 0.1)', color: '#dc2626', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Trash2 size={16} /></button>
+}} style={{ padding: '0.5rem', background: 'rgba(220, 38, 38, 0.1)', color: '#dc2626', border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Trash2 size={16} /></button>}
                 </td>
               </tr>
             ))}
