@@ -319,7 +319,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
 
   // A hub manager only has these screens
   useEffect(() => {
-    if (isAdmin && hubOf && !['home', 'admin-h', 'admin-b', 'admin-c', 'admin-cm', 'edit-c', 'edit-b', 'admin-e'].includes(tab)) setTab('admin-c');
+    if (isAdmin && hubOf && !['home', 'admin-h', 'admin-b', 'admin-c', 'admin-cm', 'edit-c', 'edit-b', 'admin-e', 'admin-v'].includes(tab)) setTab('admin-c');
   }, [isAdmin, hubOf, tab]);
 
   // Super admin: list of hub managers
