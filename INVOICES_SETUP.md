@@ -71,3 +71,14 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 - Members screen, its export and the dashboard member counts include only members of approved (or later exited) bookings; members of requests waiting for approval are hidden until approved.
 - Members screen lists only companies with an approved (or later exited) booking; pending/rejected requests stay in the Coworking tab.
 - Hub managers now see their own hub's visitors (they were being cleared on login). Members list: active companies first, then exited.
+
+## Visitor dates and calendar (30 Dec 2026)
+- Fixed the date filter: older visitors were saved with the browser's own date format (28/12/2026, 12/28/2026, 2026-12-23), and entries in other formats slipped through the filter. All formats are now read; new visitors also store visitDate (YYYY-MM-DD). The list is newest first.
+- Admin/hub Visitors tab: collapsed '📅 Visitor calendar' (month grid with a count per day, click a day to list it; Today / Yesterday / Whole month shortcuts). Follows the hub chip.
+
+## dd/mm/yyyy date fields (30 Dec 2026)
+- Every date box in the portal and admin screens is now a dd/mm/yyyy field: type digits only, slashes are added automatically (e.g. 30122026 becomes 30/12/2026). The 📅 icon still opens a calendar picker. Dates outside the allowed range turn red and are not accepted.
+- New visitors are saved with the date as dd/mm/yyyy. Component: src/DateInput.jsx.
+- Visitors tab: the calendar is always open and large; the visitor list stays blank until a date (or a search) is chosen.
+- Visitor calendar: month and year are drop-downs (type to jump); Today/Yesterday open their month.
+- Visitors list shows 20 per page with Previous / Next and page numbers (top and bottom); resets to page 1 when the date, search or hub changes. Export still downloads every match.

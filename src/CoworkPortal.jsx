@@ -1,3 +1,4 @@
+import DateInput from './DateInput';
 import React, { useState, useEffect } from 'react';
 import {
   updateCoworking as updateCoworkingFirebase,
@@ -159,9 +160,9 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
         <div><label style={label}>Transaction / Reference No(s). * <span style={{ fontWeight: 400, color: '#6b7280' }}>(paid in parts? enter every reference, separated by commas)</span></label>
           <input type="text" value={payForm.reference} onChange={e => setPayForm({ ...payForm, reference: e.target.value })} style={inp} /></div>
         <div><label style={label}>Payment is for the period - from *</label>
-          <input type="date" max="2100-12-31" value={pFrom} onChange={e => setPayForm({ ...payForm, periodFrom: e.target.value })} style={inp} /></div>
+          <DateInput  max="2100-12-31" value={pFrom} onChange={e => setPayForm({ ...payForm, periodFrom: e.target.value })} style={inp} /></div>
         <div><label style={label}>to *</label>
-          <input type="date" max="2100-12-31" value={pTo} onChange={e => setPayForm({ ...payForm, periodTo: e.target.value })} style={inp} /></div>
+          <DateInput  max="2100-12-31" value={pTo} onChange={e => setPayForm({ ...payForm, periodTo: e.target.value })} style={inp} /></div>
       </div>
       <p style={{ color: '#6b7280', fontSize: '0.8rem', margin: '0.5rem 0 0' }}>Change the dates if you are paying for a different (e.g. earlier, pending) month.</p>
       {isLong && (
@@ -539,7 +540,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
           <div><label style={label}>Aadhar Number *</label>
             <input type="text" value={memberForm.aadharNo} onChange={e => setMemberForm({ ...memberForm, aadharNo: e.target.value.replace(/\D/g, '') })} maxLength="12" required style={inp} placeholder="12-digit" /></div>
           <div><label style={label}>Date of Birth *</label>
-            <input type="date" max="2100-12-31" value={memberForm.dob} onChange={e => setMemberForm({ ...memberForm, dob: e.target.value })} required style={inp} /></div>
+            <DateInput  max="2100-12-31" value={memberForm.dob} onChange={e => setMemberForm({ ...memberForm, dob: e.target.value })} required style={inp} /></div>
           <div><label style={label}>Marital Status</label>
             <select value={memberForm.maritalStatus} onChange={e => setMemberForm({ ...memberForm, maritalStatus: e.target.value })} style={inp}>
               <option value="">Select</option>{['Single', 'Married', 'Divorced', 'Widowed'].map(s => <option key={s} value={s}>{s}</option>)}</select></div>
@@ -574,11 +575,11 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
             <div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
                 <div><label style={label}>New Start Date *</label>
-                  <input type="date" max="2100-12-31" min={addDays(paidThrough(rec), 1)} value={renewForm.startDate} onChange={e => setRenewForm({ ...renewForm, startDate: e.target.value, endDate: clampEnd(monthEnd(e.target.value, renewForm.months || 1)) })} required style={inp} /></div>
+                  <DateInput  max="2100-12-31" min={addDays(paidThrough(rec), 1)} value={renewForm.startDate} onChange={e => setRenewForm({ ...renewForm, startDate: e.target.value, endDate: clampEnd(monthEnd(e.target.value, renewForm.months || 1)) })} required style={inp} /></div>
                 <div><label style={label}>Months *</label>
                   <select value={renewForm.months || 1} onChange={e => setRenewForm({ ...renewForm, months: parseInt(e.target.value, 10), endDate: clampEnd(monthEnd(renewForm.startDate, parseInt(e.target.value, 10))) })} style={inp}>{PERIOD_MONTHS.map(n => <option key={n} value={n}>{n} month{n > 1 ? 's' : ''}</option>)}</select></div>
                 <div><label style={label}>New End Date *</label>
-                  <input type="date" value={renewForm.endDate} readOnly style={{ ...inp, background: '#f3f4f6' }} /></div>
+                  <DateInput  value={renewForm.endDate} readOnly style={{ ...inp, background: '#f3f4f6' }} /></div>
                 <div><label style={label}>Additional members joining *</label>
                   <input type="number" min="0" value={renewForm.addCount} onChange={e => setRenewForm({ ...renewForm, addCount: e.target.value })} required style={inp} /></div>
                 {seatsFree(rec, members) > 0 && (

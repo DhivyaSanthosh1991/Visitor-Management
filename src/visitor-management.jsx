@@ -1,3 +1,4 @@
+import DateInput from './DateInput';
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Users, Calendar, Download, Edit2, Trash2, CheckCircle, XCircle, Building, LogOut, MapPin, Mail, Phone, Briefcase, Plus, Minus, Search } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -31,6 +32,21 @@ import {
 
 // Mailbox used when sending emails from Gmail (opens Gmail signed in as this account)
 const SENDER_EMAIL = 'workspace@startuptn.in';
+
+// Visit date as YYYY-MM-DD. Older entries were saved in the browser's own format (28/12/2026, 12/28/2026 or 2026-12-23),
+// so read every form instead of assuming one.
+const visitDateOf = (v) => {
+  if (v && /^\d{4}-\d{2}-\d{2}$/.test(v.visitDate || '')) return v.visitDate;
+  const t = String((v && v.time) || '').trim().split(/[ ,T]/)[0];
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/.exec(t);
+  if (!m) return '';
+  let d = parseInt(m[1], 10), mo = parseInt(m[2], 10);
+  if (mo > 12 && d <= 12) { const x = d; d = mo; mo = x; } // m/d/yyyy written by an American-format browser
+  return `${m[3]}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+};
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 const VisitorManagementSystem = () => {
   const [isAdmin, setIsAdmin] = useState(false);
@@ -77,6 +93,9 @@ const [visitorSearch, setVisitorSearch] = useState('');
   const norm = (x) => String(x ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
   const todayIdStamp = () => new Date().toLocaleDateString('en-GB').split('/').join('');
 const [visitorDateFrom, setVisitorDateFrom] = useState('');
+  const [visitorPage, setVisitorPage] = useState(1);
+  const VISITORS_PER_PAGE = 20;
+  const [visitorMonth, setVisitorMonth] = useState(() => todayStr().slice(0, 7));
 const [visitorDateTo, setVisitorDateTo] = useState('');
 const [selectedVisitors, setSelectedVisitors] = useState([]);
 const [bookingSearch, setBookingSearch] = useState('');
@@ -88,6 +107,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
   const lastHub = () => { try { const q = new URLSearchParams(window.location.search).get('hub'); const m = q && DISTRICTS.find(d => d.toLowerCase() === q.trim().toLowerCase()); return m || hubOf || localStorage.getItem('vms_visitor_hub') || ''; } catch (e) { return hubOf || ''; } };
   const hubLink = (() => { try { const q = new URLSearchParams(window.location.search).get('hub'); return (q && DISTRICTS.find(d => d.toLowerCase() === q.trim().toLowerCase())) || ''; } catch (e) { return ''; } })();
   const [visitorHub, setVisitorHub] = useState('');
+  useEffect(() => { setVisitorPage(1); }, [visitorSearch, visitorDateFrom, visitorDateTo, visitorHub]);
   const [vForm, setVForm] = useState({ prefix: 'Mr', name: '', email: '', phone: '', countryCode: '+91', company: '', purpose: '', toMeet: '', district: lastHub(), accompanying: [] });
   const [eForm, setEForm] = useState({ eventName: '', organizer: '', partner: '', type: '', date: '', start: '', end: '', venue: '', desc: '', max: '', district: hubOf || 'Chennai' });
   const [hForm, setHForm] = useState({ name: '', capacity: '', avail: 'available', district: hubOf || 'Chennai', kind: '' });
@@ -209,20 +229,32 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       const terms = visitorSearch.toLowerCase().trim().split(/\s+/).filter(Boolean);
       const matchesSearch = terms.every(t => haystack.includes(t));
 
-      // Date range filter using the time field (format: DD/MM/YYYY, HH:MM:SS)
+      // Date range filter (inclusive); an entry whose date cannot be read is left out when a range is chosen
       let matchesDate = true;
       if (visitorDateFrom || visitorDateTo) {
-        // Parse DD/MM/YYYY from time string
-        const timeParts = v.time ? v.time.split(',')[0].trim().split('/') : null;
-        if (timeParts && timeParts.length === 3) {
-          const vDate = new Date(`${timeParts[2]}-${timeParts[1]}-${timeParts[0]}`);
-          if (visitorDateFrom) matchesDate = matchesDate && vDate >= new Date(visitorDateFrom);
-          if (visitorDateTo) matchesDate = matchesDate && vDate <= new Date(visitorDateTo);
-        }
+        const vd = visitDateOf(v);
+        matchesDate = !!vd && (!visitorDateFrom || vd >= visitorDateFrom) && (!visitorDateTo || vd <= visitorDateTo);
       }
 
       return matchesSearch && matchesDate;
-    });
+    }).sort((a, b) => visitDateOf(b).localeCompare(visitDateOf(a)) || String(b.id).localeCompare(String(a.id)));
+  };
+
+  // 20 visitors per page, with Previous / Next and page numbers
+  const visitorPager = () => {
+    const total = getFilteredVisitors().length;
+    const pages = Math.max(Math.ceil(total / VISITORS_PER_PAGE), 1);
+    const cur = Math.min(visitorPage, pages);
+    if (total <= VISITORS_PER_PAGE) return null;
+    const nums = Array.from({ length: pages }, (_, i) => i + 1).filter(n => n === 1 || n === pages || Math.abs(n - cur) <= 2);
+    const pb = (on, dis) => ({ padding: '0.35rem 0.8rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: on ? '#2B4C7E' : 'white', color: on ? 'white' : '#2B4C7E', cursor: dis ? 'default' : 'pointer', opacity: dis ? 0.5 : 1, fontWeight: on ? '700' : '500' });
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', justifyContent: 'center', margin: '0.75rem 0' }}>
+        <span style={{ color: '#6b7280', fontSize: '0.85rem', marginRight: '0.5rem' }}>{(cur - 1) * VISITORS_PER_PAGE + 1}-{Math.min(cur * VISITORS_PER_PAGE, total)} of {total}</span>
+        <button disabled={cur === 1} onClick={() => setVisitorPage(cur - 1)} style={pb(false, cur === 1)}>‹ Previous</button>
+        {nums.map((n, i) => <React.Fragment key={n}>{i > 0 && n - nums[i - 1] > 1 && <span style={{ color: '#6b7280' }}>…</span>}<button onClick={() => setVisitorPage(n)} style={pb(n === cur, false)}>{n}</button></React.Fragment>)}
+        <button disabled={cur === pages} onClick={() => setVisitorPage(cur + 1)} style={pb(false, cur === pages)}>Next ›</button>
+      </div>);
   };
 
   const getFilteredBookings = () => {
@@ -470,7 +502,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         id: editV?.id || generateId('V', fresh), 
         ...vForm, 
         fullPhone: vForm.countryCode + vForm.phone,
-        time: editV?.time || new Date().toLocaleString() 
+        time: editV?.time || new Date().toLocaleString('en-GB'),
+        visitDate: editV?.visitDate || todayStr()
       };
       
       if (editV && editV.firebaseId) {
@@ -2340,8 +2373,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         </div>
         <div>
           <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Date *</label>
-          <input 
-            type="date" max="2100-12-31" 
+          <DateInput 
+             max="2100-12-31" 
             value={bForm.date}
             min={getTodayDate()}
             onChange={(e) => setBForm({...bForm, date: e.target.value})}
@@ -2473,8 +2506,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       </div>
       <div>
         <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Start Date *</label>
-        <input 
-          type="date" max="2100-12-31" 
+        <DateInput 
+           max="2100-12-31" 
           value={cForm.startDate}
           min={getTodayDate()}
           onChange={(e) => setCForm({...cForm, startDate: e.target.value, endDate: monthEnd(e.target.value, cMonths)})}
@@ -2488,7 +2521,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           <select value={cMonths} onChange={(e) => { const n = parseInt(e.target.value, 10); setCMonths(n); setCForm({ ...cForm, endDate: monthEnd(cForm.startDate, n) }); }} style={{ ...inp, maxWidth: '9rem' }}>
             {PERIOD_MONTHS.map(n => <option key={n} value={n}>{n} month{n > 1 ? 's' : ''}</option>)}
           </select>
-          <input type="date" value={cForm.endDate} readOnly required placeholder="End date" style={{ ...inp, background: '#f3f4f6' }} />
+          <DateInput  value={cForm.endDate} readOnly required placeholder="End date" style={{ ...inp, background: '#f3f4f6' }} />
         </div>
         <p style={{ margin: '0.3rem 0 0', color: '#6b7280', fontSize: '0.8rem' }}>Ends the day before the same date next month (e.g. 7 Dec to 6 Jan).</p>
       </div>
@@ -2579,11 +2612,11 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
       <label style={{ color: '#6b7280', fontSize: '0.9rem', whiteSpace: 'nowrap' }}>From:</label>
-      <input type="date" max="2100-12-31" value={visitorDateFrom} onChange={(e) => setVisitorDateFrom(e.target.value)} style={{ ...inp, minWidth: '150px' }} />
+      <DateInput  max="2100-12-31" value={visitorDateFrom} onChange={(e) => setVisitorDateFrom(e.target.value)} style={{ ...inp, minWidth: '150px' }} />
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
       <label style={{ color: '#6b7280', fontSize: '0.9rem', whiteSpace: 'nowrap' }}>To:</label>
-      <input type="date" max="2100-12-31" value={visitorDateTo} onChange={(e) => setVisitorDateTo(e.target.value)} style={{ ...inp, minWidth: '150px' }} />
+      <DateInput  max="2100-12-31" value={visitorDateTo} onChange={(e) => setVisitorDateTo(e.target.value)} style={{ ...inp, minWidth: '150px' }} />
     </div>
     {(visitorDateFrom || visitorDateTo) && (
       <button onClick={() => { setVisitorDateFrom(''); setVisitorDateTo(''); }} style={{ ...btn, background: '#e5e7eb', color: '#1f2937', padding: '0.75rem 1rem' }}>Clear</button>
@@ -2632,6 +2665,54 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     {!hubOf && <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', margin: '0.5rem 0 1rem' }}>
       {['', ...DISTRICTS].map(d => <button key={d} onClick={() => setVisitorHub(d)} style={{ padding: '0.3rem 0.8rem', borderRadius: '999px', border: '1px solid #cbd5e1', background: visitorHub === d ? '#E0ECFF' : 'white', color: '#2B4C7E', cursor: 'pointer', fontWeight: visitorHub === d ? '700' : '500', fontSize: '0.85rem' }}>{d || 'All hubs'}{d ? ` (${visitors.filter(v => (normDistrict(v.district) || 'Chennai') === d).length})` : ` (${visitors.length})`}</button>)}
     </div>}
+    <div style={{ margin: '0 0 1.5rem', background: '#F8FAFC', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '1rem 1.25rem' }}>
+      <div style={{ color: '#2B4C7E', fontWeight: '700', fontSize: '1.1rem' }}>📅 Visitor calendar{visitorDateFrom && visitorDateFrom === visitorDateTo ? ` - showing ${formatDate(visitorDateFrom)}` : ''}</div>
+      {(() => {
+        const scoped = visitors.filter(v => { const h = normDistrict(v.district) || 'Chennai'; return hubOf ? h === hubOf : (!visitorHub || h === visitorHub); });
+        const counts = {}; scoped.forEach(v => { const d = visitDateOf(v); if (d) counts[d] = (counts[d] || 0) + 1; });
+        const [yy, mm] = visitorMonth.split('-').map(Number);
+        const first = new Date(yy, mm - 1, 1), days = new Date(yy, mm, 0).getDate();
+        const lead = (first.getDay() + 6) % 7; // week starts Monday
+        const cells = [...Array(lead).fill(null), ...Array.from({ length: days }, (_, i) => `${visitorMonth}-${String(i + 1).padStart(2, '0')}`)];
+        const monthTotal = Object.entries(counts).filter(([d]) => d.startsWith(visitorMonth)).reduce((n, [, c]) => n + c, 0);
+        const shift = (n) => { const d = new Date(yy, mm - 1 + n, 1); setVisitorMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`); };
+        const pick = (d) => { if (visitorDateFrom === d && visitorDateTo === d) { setVisitorDateFrom(''); setVisitorDateTo(''); } else { setVisitorDateFrom(d); setVisitorDateTo(d); } };
+        const chip = { padding: '0.4rem 1rem', borderRadius: '999px', border: '1px solid #cbd5e1', background: 'white', color: '#2B4C7E', cursor: 'pointer', fontSize: '0.95rem' };
+        const t = todayStr(); const y = new Date(); y.setDate(y.getDate() - 1); const ys = `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(y.getDate()).padStart(2, '0')}`;
+        return (
+          <div style={{ marginTop: '0.75rem', width: '100%' }}>
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.6rem' }}>
+              <button style={chip} onClick={() => { setVisitorMonth(t.slice(0, 7)); pick(t); }}>Today ({counts[t] || 0})</button>
+              <button style={chip} onClick={() => { setVisitorMonth(ys.slice(0, 7)); pick(ys); }}>Yesterday ({counts[ys] || 0})</button>
+              <button style={chip} onClick={() => { setVisitorDateFrom(`${visitorMonth}-01`); setVisitorDateTo(`${visitorMonth}-${String(days).padStart(2, '0')}`); }}>Whole month ({monthTotal})</button>
+              <button style={chip} onClick={() => { setVisitorDateFrom(''); setVisitorDateTo(''); }}>Clear</button>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+              <button style={chip} onClick={() => shift(-1)}>‹</button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                <select value={mm} onChange={(e) => setVisitorMonth(`${yy}-${String(e.target.value).padStart(2, '0')}`)} style={{ ...inp, width: 'auto', padding: '0.4rem 0.6rem', fontWeight: '600', color: '#2B4C7E' }}>
+                  {['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map((n, i) => <option key={n} value={i + 1}>{n}</option>)}
+                </select>
+                <select value={yy} onChange={(e) => setVisitorMonth(`${e.target.value}-${String(mm).padStart(2, '0')}`)} style={{ ...inp, width: 'auto', padding: '0.4rem 0.6rem', fontWeight: '600', color: '#2B4C7E' }}>
+                  {Array.from({ length: Math.max(new Date().getFullYear() + 2, yy) - Math.min(2024, yy) + 1 }, (_, i) => Math.min(2024, yy) + i).map(y => <option key={y} value={y}>{y}</option>)}
+                </select>
+                <strong style={{ color: '#2B4C7E' }}>- {monthTotal} visitor{monthTotal === 1 ? '' : 's'}</strong>
+              </div>
+              <button style={chip} onClick={() => shift(1)}>›</button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '8px' }}>
+              {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(w => <div key={w} style={{ textAlign: 'center', fontSize: '0.9rem', fontWeight: '600', color: '#6b7280' }}>{w}</div>)}
+              {cells.map((d, i) => { if (!d) return <div key={'b' + i} />; const n = counts[d] || 0; const sel = visitorDateFrom === d && visitorDateTo === d;
+                return (
+                  <button key={d} onClick={() => pick(d)} title={`${formatDate(d)}: ${n} visitor${n === 1 ? '' : 's'}`} style={{ padding: '0.9rem 0', borderRadius: '10px', cursor: 'pointer', border: sel ? '2px solid #2B4C7E' : d === t ? '1px solid #F5A623' : '1px solid #e5e7eb', background: sel ? '#DBEAFE' : n ? '#EFF6FF' : 'white', color: '#1f2937' }}>
+                    <div style={{ fontSize: '1.15rem', fontWeight: '600' }}>{Number(d.slice(8))}</div>
+                    <div style={{ fontSize: '0.9rem', fontWeight: '700', color: n ? '#2B4C7E' : '#d1d5db' }}>{n || '-'}</div>
+                  </button>); })}
+            </div>
+            <p style={{ color: '#6b7280', fontSize: '0.8rem', margin: '0.5rem 0 0' }}>Click a date to list that day's visitors below; click it again to clear. Counts follow the hub chosen above.</p>
+          </div>);
+      })()}
+    </div>
     <details style={{ margin: '0 0 1rem', background: '#EFF6FF', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '0.6rem 1rem' }}>
       <summary style={{ cursor: 'pointer', color: '#2B4C7E', fontWeight: '600' }}>📱 Visitor links and QR codes{hubOf ? ` for ${hubOf}` : ' for each hub'}</summary>
       <p style={{ color: '#6b7280', fontSize: '0.85rem', margin: '0.5rem 0' }}>Each link opens the visitor form with the hub already selected. Print the QR code for the reception desk.</p>
@@ -2643,8 +2724,10 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           <a href={`/qr/StartupTN-Visitor-QR-${d}.png`} download style={{ padding: '0.3rem 0.7rem', background: 'white', border: '1px solid #93c5fd', borderRadius: '6px', color: '#2B4C7E', textDecoration: 'none' }}>Download QR</a>
         </div>); })}
     </details>
+    {(visitorDateFrom || visitorDateTo || visitorSearch.trim()) ? (<>
     <h3 style={{ color: '#2B4C7E', fontWeight: '600' }}>{hubOf ? `${hubOf} hub visitors` : (visitorHub ? `${visitorHub} hub visitors` : 'All Visitors')} ({getFilteredVisitors().length})</h3>
-    {getFilteredVisitors().length > 0 ? (
+    {getFilteredVisitors().length > 0 ? (<>
+      {visitorPager()}
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
@@ -2659,7 +2742,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             </tr>
           </thead>
           <tbody>
-            {[...getFilteredVisitors()].sort((a, b) => parseVisitorId(b.id) - parseVisitorId(a.id)).map((v, i) => (
+            {[...getFilteredVisitors()].sort((a, b) => parseVisitorId(b.id) - parseVisitorId(a.id)).slice((Math.min(visitorPage, Math.max(Math.ceil(getFilteredVisitors().length / VISITORS_PER_PAGE), 1)) - 1) * VISITORS_PER_PAGE, Math.min(visitorPage, Math.max(Math.ceil(getFilteredVisitors().length / VISITORS_PER_PAGE), 1)) * VISITORS_PER_PAGE).map((v, i) => (
               <tr key={v.firebaseId || `${v.id}-${i}`} style={{ borderBottom: '1px solid #e5e7eb', background: selectedVisitors.includes(v.firebaseId) ? 'rgba(45,74,126,0.07)' : i % 2 === 0 ? '#f9fafb' : 'transparent' }}>
                 <td style={{ padding: '0.75rem' }}>
                   <input type="checkbox" checked={selectedVisitors.includes(v.firebaseId)} onChange={(e) => {
@@ -2711,7 +2794,9 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
           </tbody>
         </table>
       </div>
-    ) : <p style={{ color: '#6b7280', textAlign: 'center', padding: '2rem' }}>No visitors yet</p>}
+      {visitorPager()}
+    </>) : <p style={{ color: '#6b7280', textAlign: 'center', padding: '2rem' }}>No visitors for this selection</p>}
+    </>) : <div style={{ minHeight: '120px' }} />}
   </div>
 )}
 
@@ -2740,7 +2825,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <option value="">Event Type *</option>
         {['workshop', 'seminar', 'networking', 'conference', 'meetup'].map(t => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
       </select>
-      <input type="date" max="2100-12-31" value={eForm.date} min={getTodayDate()} onChange={(e) => setEForm({ ...eForm, date: e.target.value })} required style={inp} />
+      <DateInput  max="2100-12-31" value={eForm.date} min={getTodayDate()} onChange={(e) => setEForm({ ...eForm, date: e.target.value })} required style={inp} />
       <input type="time" placeholder="Start Time" value={eForm.start} onChange={(e) => setEForm({ ...eForm, start: e.target.value })} required style={inp} />
       <input type="time" placeholder="End Time" value={eForm.end} onChange={(e) => setEForm({ ...eForm, end: e.target.value })} required style={inp} />
       <input type="text" placeholder="Venue *" value={eForm.venue} onChange={(e) => setEForm({ ...eForm, venue: e.target.value })} required style={inp} />
@@ -3135,7 +3220,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Phone</label>
         <input type="tel" value={editB.fullPhone || editB.phone} onChange={e => setEditB({...editB, fullPhone: e.target.value})} style={inp} /></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Date</label>
-        <input type="date" max="2100-12-31" value={editB.date} onChange={e => setEditB({...editB, date: e.target.value})} style={inp} /></div>
+        <DateInput  max="2100-12-31" value={editB.date} onChange={e => setEditB({...editB, date: e.target.value})} style={inp} /></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Start Time</label>
         <input type="time" value={editB.start} onChange={e => setEditB({...editB, start: e.target.value})} style={inp} /></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>End Time</label>
@@ -3188,9 +3273,9 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
         <div style={{ ...inp, background: '#f9fafb', color: '#6b7280' }}>{seatsOf(editC).join(', ') || 'Not allocated'}</div>
         <p style={{ margin: '0.25rem 0 0', fontSize: '0.75rem', color: '#6b7280' }}>Use "Allocate / Change seats" on the request card to change seats. Changing the district clears the seats.</p></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Start Date</label>
-        <input type="date" max="2100-12-31" value={editC.startDate} onChange={e => setEditC({...editC, startDate: e.target.value})} style={inp} /></div>
+        <DateInput  max="2100-12-31" value={editC.startDate} onChange={e => setEditC({...editC, startDate: e.target.value})} style={inp} /></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>End Date</label>
-        <input type="date" max="2100-12-31" value={editC.endDate || ''} min={editC.startDate} onChange={e => setEditC({...editC, endDate: e.target.value})} style={inp} /></div>
+        <DateInput  max="2100-12-31" value={editC.endDate || ''} min={editC.startDate} onChange={e => setEditC({...editC, endDate: e.target.value})} style={inp} /></div>
       <div><label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Status</label>
         <select value={editC.status} onChange={e => setEditC({...editC, status: e.target.value})} style={inp}>
           <option value="pending">Awaiting approval / payment</option>
@@ -3239,8 +3324,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               <div><label style={lab}>Reference no(s). (comma-separated if paid in parts)</label><input type="text" value={pay.reference || ''} onChange={e => setPay('reference', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Smart Card discount (₹, before GST)</label><input type="number" min="0" value={pay.discount ?? ''} onChange={e => setPay('discount', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Verified on</label><input type="text" value={pay.verifiedOn || ''} onChange={e => setPay('verifiedOn', e.target.value)} style={sm} /></div>
-              <div><label style={lab}>Payment covers from</label><input type="date" max="2100-12-31" value={pay.periodFrom || ''} onChange={e => setPay('periodFrom', e.target.value)} style={sm} /></div>
-              <div><label style={lab}>Payment covers to</label><input type="date" max="2100-12-31" value={pay.periodTo || ''} onChange={e => setPay('periodTo', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Payment covers from</label><DateInput  max="2100-12-31" value={pay.periodFrom || ''} onChange={e => setPay('periodFrom', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Payment covers to</label><DateInput  max="2100-12-31" value={pay.periodTo || ''} onChange={e => setPay('periodTo', e.target.value)} style={sm} /></div>
             </div>
             <h4 style={hd}>Security deposit (refundable, no GST)</h4>
             <p style={{ margin: '0.25rem 0 0', color: '#6b7280', fontSize: '0.8rem' }}>Use this for a deposit paid in parts or adjusted from an earlier payment. Put every receipt in Reference(s) and explain the split in Note.</p>
@@ -3250,7 +3335,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                   <option value="none">None</option><option value="submitted">Submitted - awaiting verification</option><option value="verified">Received / verified</option>
                 </select></div>
               <div><label style={lab}>Total deposit received (₹)</label><input type="number" value={dep.amount ?? ''} onChange={e => setDep('amount', e.target.value)} style={sm} /></div>
-              <div><label style={lab}>Received on</label><input type="date" max="2100-12-31" value={(dep.verifiedOn || '').slice(0, 10)} onChange={e => setDep('verifiedOn', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Received on</label><DateInput  max="2100-12-31" value={(dep.verifiedOn || '').slice(0, 10)} onChange={e => setDep('verifiedOn', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Mode</label><input type="text" value={depPay.mode || ''} onChange={e => setDepPay('mode', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Reference no(s). (comma-separated)</label><input type="text" value={depPay.reference || ''} onChange={e => setDepPay('reference', e.target.value)} style={sm} /></div>
               <div style={{ gridColumn: '1 / -1' }}><label style={lab}>Note</label><input type="text" value={depPay.note || ''} onChange={e => setDepPay('note', e.target.value)} placeholder="e.g. Rs. 5,900 adjusted from the first payment + Rs. 4,100 paid on 10 Dec 2026" style={sm} /></div>
@@ -3258,8 +3343,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             {r && <>
               <h4 style={hd}>Pending renewal</h4>
               <div style={grid}>
-                <div><label style={lab}>New start</label><input type="date" max="2100-12-31" value={r.startDate || ''} onChange={e => setRen('startDate', e.target.value)} style={sm} /></div>
-                <div><label style={lab}>New end</label><input type="date" max="2100-12-31" value={r.endDate || ''} onChange={e => setRen('endDate', e.target.value)} style={sm} /></div>
+                <div><label style={lab}>New start</label><DateInput  max="2100-12-31" value={r.startDate || ''} onChange={e => setRen('startDate', e.target.value)} style={sm} /></div>
+                <div><label style={lab}>New end</label><DateInput  max="2100-12-31" value={r.endDate || ''} onChange={e => setRen('endDate', e.target.value)} style={sm} /></div>
                 <div><label style={lab}>Seats</label><input type="number" value={r.newSeats ?? ''} onChange={e => setRen('newSeats', e.target.value)} style={sm} /></div>
                 <div><label style={lab}>Renewal payment status</label>
                   <select value={r.paymentStatus || 'unpaid'} onChange={e => setRen('paymentStatus', e.target.value)} style={sm}>
@@ -3278,8 +3363,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 <div key={i} style={{ borderTop: '1px dashed #d1d5db', marginTop: '0.5rem', paddingTop: '0.5rem' }}>
                   <div style={grid}>
                     <div><label style={lab}>Cycle</label><input type="number" value={h.cycle ?? ''} onChange={e => setHist(i, 'cycle', e.target.value)} style={sm} /></div>
-                    <div><label style={lab}>Start</label><input type="date" max="2100-12-31" value={h.startDate || ''} onChange={e => setHist(i, 'startDate', e.target.value)} style={sm} /></div>
-                    <div><label style={lab}>End</label><input type="date" max="2100-12-31" value={h.endDate || ''} onChange={e => setHist(i, 'endDate', e.target.value)} style={sm} /></div>
+                    <div><label style={lab}>Start</label><DateInput  max="2100-12-31" value={h.startDate || ''} onChange={e => setHist(i, 'startDate', e.target.value)} style={sm} /></div>
+                    <div><label style={lab}>End</label><DateInput  max="2100-12-31" value={h.endDate || ''} onChange={e => setHist(i, 'endDate', e.target.value)} style={sm} /></div>
                     <div><label style={lab}>Seats</label><input type="number" value={h.seats ?? ''} onChange={e => setHist(i, 'seats', e.target.value)} style={sm} /></div>
                     <div><label style={lab}>Amount (₹)</label><input type="number" value={h.payment?.amount ?? ''} onChange={e => setHistPay(i, 'amount', e.target.value)} style={sm} /></div>
                     <div><label style={lab}>Reference no(s). (comma-separated if paid in parts)</label><input type="text" value={h.payment?.reference || ''} onChange={e => setHistPay(i, 'reference', e.target.value)} style={sm} /></div>
@@ -3990,7 +4075,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginTop: 0 }}>📄 Issue {m.type === 'long' ? 'Sub-Lease Agreement (with Schedules A & B)' : 'Short-Term Usage Agreement'}</h2>
             <p style={{ color: '#6b7280', marginTop: 0, fontSize: '0.9rem' }}>{m.c.company} ({m.c.id}) · {formatDate(m.c.startDate)} → {formatDate(m.c.endDate)} ({termText(m.c.startDate, m.c.endDate)}) · Seats {seatsOf(m.c).join(', ')}. Check the details below; the PDF is generated on the StartupTN letterhead and saved in Drive.</p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem' }}>
-              <div><label style={L}>Agreement date (default: start date)</label><input type="date" max="2100-12-31" value={m.date} onChange={e => set({ date: e.target.value })} style={inp} /></div>
+              <div><label style={L}>Agreement date (default: start date)</label><DateInput  max="2100-12-31" value={m.date} onChange={e => set({ date: e.target.value })} style={inp} /></div>
               <div><label style={L}>Company (as in agreement)</label><input value={m.company} onChange={e => set({ company: e.target.value })} style={inp} /></div>
               <div><label style={L}>Signatory name</label><input value={m.repName} onChange={e => set({ repName: e.target.value })} style={inp} /></div>
               <div><label style={L}>Signatory designation</label><input value={m.repDesig} onChange={e => set({ repDesig: e.target.value })} style={inp} /></div>
@@ -4067,7 +4152,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <h2 style={{ color: '#2B4C7E', fontWeight: '700', marginTop: 0 }}>Mark as Exited</h2>
             <p style={{ color: '#6b7280', marginTop: 0 }}><strong>{exitModal.c.company}</strong> ({exitModal.c.id})</p>
             <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Date of exit *</label>
-            <input type="date" max="2100-12-31" value={exitModal.date} min={exitModal.c.startDate || undefined} onChange={(e) => setExitModal({ ...exitModal, date: e.target.value })} style={{ ...inp, marginBottom: '1rem' }} />
+            <DateInput  max="2100-12-31" value={exitModal.date} min={exitModal.c.startDate || undefined} onChange={(e) => setExitModal({ ...exitModal, date: e.target.value })} style={{ ...inp, marginBottom: '1rem' }} />
             <label style={{ display: 'block', marginBottom: '0.5rem', color: '#2B4C7E', fontWeight: '600' }}>Note (optional)</label>
             <textarea value={exitModal.note} onChange={(e) => setExitModal({ ...exitModal, note: e.target.value })} style={{ ...inp, minHeight: '70px', marginBottom: '1.5rem' }} />
             <div style={{ display: 'flex', gap: '1rem' }}>
@@ -4189,7 +4274,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.75rem' }}>
                 <div><label style={lab}>Amount received, incl. GST (₹)</label><input type="number" min="0" value={m.amount} onChange={e => setHallPay({ ...m, amount: e.target.value })} style={inp} /></div>
-                <div><label style={lab}>Payment date</label><input type="date" max={todayIso()} value={m.paidOn} onChange={e => setHallPay({ ...m, paidOn: e.target.value })} style={inp} /></div>
+                <div><label style={lab}>Payment date</label><DateInput  max={todayIso()} value={m.paidOn} onChange={e => setHallPay({ ...m, paidOn: e.target.value })} style={inp} /></div>
                 <div><label style={lab}>Mode</label><input type="text" value={m.mode} onChange={e => setHallPay({ ...m, mode: e.target.value })} style={inp} /></div>
                 <div><label style={lab}>Bank / UPI reference no.</label><input type="text" value={m.reference} onChange={e => setHallPay({ ...m, reference: e.target.value })} style={inp} /></div>
               </div>
@@ -4240,7 +4325,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 <div><label style={lab}>Smart Card / other discount (₹)</label>
                   <input type="number" min="0" value={m.discount} onChange={e => setInvModal({ ...m, discount: e.target.value })} style={inp} placeholder="0" /></div>
                 {proforma && <div><label style={lab}>Due date</label>
-                  <input type="date" value={m.dueDate} onChange={e => setInvModal({ ...m, dueDate: e.target.value })} style={inp} /></div>}
+                  <DateInput  value={m.dueDate} onChange={e => setInvModal({ ...m, dueDate: e.target.value })} style={inp} /></div>}
               </div>
               {amt > 0 && <p style={{ margin: '0.6rem 0 0', color: '#1f2937', fontSize: '0.9rem' }}>
                 {disc > 0 ? `Less discount ₹${money(disc)} → taxable ₹${money(amt - disc)}. ` : ''}{t.igst ? `IGST 18%: ₹${money(t.igst)}` : `CGST 9%: ₹${money(t.cgst)} + SGST 9%: ₹${money(t.sgst)}`} → <strong>Total ₹{money(t.total)}</strong></p>}
@@ -4304,9 +4389,9 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               <div style={{ padding: '0.5rem 0', borderBottom: '1px solid #f3f4f6' }}>
                 <div style={{ color: '#6b7280', marginBottom: '0.3rem' }}>Period this payment covers (editable)</div>
                 <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                  <input type="date" max="2100-12-31" value={vFrom} onChange={e => setVerifyModal({ ...verifyModal, from: e.target.value })} style={{ ...inp, padding: '0.4rem' }} />
+                  <DateInput  max="2100-12-31" value={vFrom} onChange={e => setVerifyModal({ ...verifyModal, from: e.target.value })} style={{ ...inp, padding: '0.4rem' }} />
                   <span>to</span>
-                  <input type="date" max="2100-12-31" value={vTo} min={vFrom} onChange={e => setVerifyModal({ ...verifyModal, to: e.target.value })} style={{ ...inp, padding: '0.4rem' }} />
+                  <DateInput  max="2100-12-31" value={vTo} min={vFrom} onChange={e => setVerifyModal({ ...verifyModal, to: e.target.value })} style={{ ...inp, padding: '0.4rem' }} />
                 </div>
                 <div style={{ color: '#6b7280', fontSize: '0.8rem', marginTop: '0.3rem' }}>Client said: {vp.periodFrom ? `${formatDate(vp.periodFrom)} to ${formatDate(vp.periodTo)}` : 'not stated'} · Record: {formatDate(isRenewal ? vc.renewal.startDate : vc.startDate)} to {formatDate(isRenewal ? vc.renewal.endDate : vc.endDate)}</div>
               </div>
