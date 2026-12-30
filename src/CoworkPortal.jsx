@@ -29,8 +29,9 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   const [view, setView] = useState('main'); // main | member | renew
   const [busy, setBusy] = useState(false);
 
-  const [payForm, setPayForm] = useState({ amount: '', mode: 'UPI', reference: '', deposit: '', depositRef: '' });
-  const [depForm, setDepForm] = useState({ mode: 'UPI', reference: '', amount: '' });
+  const [viewStage, setViewStage] = useState(null); // completed step opened for viewing only
+  const [payForm, setPayForm] = useState({ amount: '', mode: 'UPI', reference: '', paidOn: '', deposit: '', depositRef: '' });
+  const [depForm, setDepForm] = useState({ mode: 'UPI', reference: '', amount: '', paidOn: '' });
   const [memberForm, setMemberForm] = useState(EMPTY_MEMBER);
   const [editingMember, setEditingMember] = useState(null);
   const [renewForm, setRenewForm] = useState(null);
@@ -81,6 +82,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
     const balMode = !!(q && q.kind === 'balance');
     if (!(parseFloat(payForm.amount) > 0)) { alert(balMode ? 'Enter the balance amount you paid.' : 'Enter the amount paid.'); return; }
     if (!payForm.reference.trim()) { alert('Enter the transaction / reference number.'); return; }
+    if (!/^(20\d\d)-\d\d-\d\d$/.test(payForm.paidOn || '') || payForm.paidOn > new Date().toISOString().split('T')[0]) { alert('Enter the date of payment (dd/mm/yyyy), not later than today.'); return; }
     if (refBlocked(payForm.reference)) return;
     const dflt = target === 'renewal' ? rec.renewal : rec;
     const pd = periodDefaults(target);
@@ -96,18 +98,18 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
     try {
       const payment = {
         amount: r2(parseFloat(payForm.amount) + (balMode ? (parseFloat(q.paid.amount) || 0) : 0)), mode: payForm.mode,
-        reference: [balMode ? q.paid.reference : '', payForm.reference.trim()].filter(Boolean).join(', '), submittedOn: new Date().toISOString(),
+        reference: [balMode ? q.paid.reference : '', payForm.reference.trim()].filter(Boolean).join(', '), paidOn: payForm.paidOn, submittedOn: new Date().toISOString(),
         periodFrom: from, periodTo: to,
         ...(balMode && q.paid.discount !== '' && q.paid.discount != null ? { discount: q.paid.discount } : {})
       };
       const cleared = q ? { query: null, queries: [...((target === 'renewal' ? rec.renewal.queries : rec.queries) || []), { ...q, clearedOn: new Date().toISOString() }] } : {};
       const deposit = withDeposit ? { amount: parseFloat(payForm.deposit), status: 'submitted',
-        payment: { mode: payForm.mode, reference: payForm.depositRef.trim(), together: !payForm.depositRef.trim(), submittedOn: payment.submittedOn } } : null;
+        payment: { mode: payForm.mode, reference: payForm.depositRef.trim(), together: !payForm.depositRef.trim(), paidOn: payForm.depositPaidOn || payForm.paidOn, submittedOn: payment.submittedOn } } : null;
       const updated = target === 'renewal'
         ? { ...rec, renewal: { ...rec.renewal, paymentStatus: 'submitted', payment, ...cleared }, ...(deposit ? { deposit } : {}) }
         : { ...rec, paymentStatus: 'submitted', payment, ...cleared, ...(deposit ? { deposit } : {}) };
       await save(updated);
-      setPayForm({ amount: '', mode: 'UPI', reference: '', periodFrom: '', periodTo: '', deposit: '', depositRef: '' });
+      setPayForm({ amount: '', mode: 'UPI', reference: '', paidOn: '', periodFrom: '', periodTo: '', deposit: '', depositRef: '', depositPaidOn: '' });
       alert('Payment details submitted. StartupTN will verify and confirm shortly.');
     } catch (err) { console.error(err); alert('Error submitting payment!'); }
     setBusy(false);
@@ -160,6 +162,8 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
             {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}</select></div>
         <div><label style={label}>Transaction / Reference No(s). * <span style={{ fontWeight: 400, color: '#6b7280' }}>(paid in parts? enter every reference, separated by commas)</span></label>
           <input type="text" value={payForm.reference} onChange={e => setPayForm({ ...payForm, reference: e.target.value })} style={inp} /></div>
+        <div><label style={label}>Date of payment *</label>
+          <DateInput max={new Date().toISOString().split('T')[0]} value={payForm.paidOn} onChange={e => setPayForm({ ...payForm, paidOn: e.target.value })} style={inp} /></div>
         <div><label style={label}>Payment is for the period - from *</label>
           <DateInput  max="2100-12-31" value={pFrom} onChange={e => setPayForm({ ...payForm, periodFrom: e.target.value })} style={inp} /></div>
         <div><label style={label}>to *</label>
@@ -175,6 +179,8 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
               <input type="number" min="0" value={payForm.deposit} onChange={e => setPayForm({ ...payForm, deposit: e.target.value })} style={inp} /></div>
             <div><label style={label}>Deposit reference no. <span style={{ fontWeight: 400, color: '#6b7280' }}>(only if paid separately from the rent)</span></label>
               <input type="text" value={payForm.depositRef} onChange={e => setPayForm({ ...payForm, depositRef: e.target.value })} style={inp} /></div>
+            <div><label style={label}>Deposit paid on <span style={{ fontWeight: 400, color: '#6b7280' }}>(only if a different day from the rent)</span></label>
+              <DateInput max={new Date().toISOString().split('T')[0]} value={payForm.depositPaidOn || ''} onChange={e => setPayForm({ ...payForm, depositPaidOn: e.target.value })} style={inp} /></div>
           </div>
         </div>
       )}
@@ -187,15 +193,16 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   // ---------- security deposit (bookings longer than 3 months) ----------
   const submitDeposit = async () => {
     if (!depForm.reference.trim()) { alert('Enter the transaction / reference number.'); return; }
+    if (!/^(20\d\d)-\d\d-\d\d$/.test(depForm.paidOn || '') || depForm.paidOn > new Date().toISOString().split('T')[0]) { alert('Enter the date of payment (dd/mm/yyyy), not later than today.'); return; }
     if (refBlocked(depForm.reference)) return;
     setBusy(true);
     try {
       const part = depositStatus(rec) === 'part';
       const paidNow = parseFloat(depForm.amount) > 0 ? parseFloat(depForm.amount) : (part ? r2(rec.deposit.balance) : depositDue(rec));
       const deposit = { amount: r2(paidNow + (part ? (parseFloat(rec.deposit.amount) || 0) : 0)), status: 'submitted',
-        payment: { mode: depForm.mode, reference: [part ? (rec.deposit.payment && rec.deposit.payment.reference) : '', depForm.reference.trim()].filter(Boolean).join(', '), submittedOn: new Date().toISOString() } };
+        payment: { mode: depForm.mode, reference: [part ? (rec.deposit.payment && rec.deposit.payment.reference) : '', depForm.reference.trim()].filter(Boolean).join(', '), paidOn: depForm.paidOn, submittedOn: new Date().toISOString() } };
       await save({ ...rec, deposit });
-      setDepForm({ mode: 'UPI', reference: '', amount: '' });
+      setDepForm({ mode: 'UPI', reference: '', amount: '', paidOn: '' });
       alert('Deposit payment details submitted. StartupTN will verify and confirm shortly.');
     } catch (err) { console.error(err); alert('Error submitting deposit!'); }
     setBusy(false);
@@ -225,6 +232,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
               {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}</select></div>
           <div><label style={label}>Transaction / Reference No(s). * <span style={{ fontWeight: 400, color: '#6b7280' }}>(paid in parts? enter every reference, separated by commas)</span></label>
             <input type="text" value={depForm.reference} onChange={e => setDepForm({ ...depForm, reference: e.target.value })} style={inp} /></div>
+          <div><label style={label}>Date of payment *</label><DateInput max={new Date().toISOString().split('T')[0]} value={depForm.paidOn} onChange={e => setDepForm({ ...depForm, paidOn: e.target.value })} style={inp} /></div>
         </div>
         <button disabled={busy} onClick={submitDeposit} style={{ ...btn, marginTop: '1rem', background: '#F5A623' }}>Submit Deposit Details</button>
       </div>);
@@ -384,11 +392,12 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   const meta = rec ? statusMeta(rec) : null;
   const r = rec?.renewal;
 
-  const Step = ({ n, text, done, active }) => (
-    <div style={{ flex: 1, minWidth: '120px', textAlign: 'center', padding: '0.6rem', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '600',
+  const Step = ({ n, text, done, active, view }) => (
+    <div onClick={done && view ? () => setViewStage(viewStage === view ? null : view) : undefined} title={done && view ? 'Click to view (view only)' : undefined} style={{ flex: 1, minWidth: '120px', textAlign: 'center', padding: '0.6rem', borderRadius: '8px', fontSize: '0.85rem', fontWeight: '600',
       background: done ? 'rgba(5,150,105,0.12)' : active ? 'rgba(245,166,35,0.18)' : '#f3f4f6',
-      color: done ? '#059669' : active ? '#b7791f' : '#9ca3af' }}>
-      {done ? '✔' : n}. {text}
+      color: done ? '#059669' : active ? '#b7791f' : '#9ca3af',
+      cursor: done && view ? 'pointer' : 'default', outline: done && view && viewStage === view ? '2px solid #059669' : 'none' }}>
+      {done ? '✔' : n}. {text}{done && view ? ' ▾' : ''}
     </div>
   );
 
@@ -430,12 +439,45 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
           </div>
 
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1.5rem' }}>
-            <Step n={1} text="Registered" done />
-            <Step n={2} text="Approval" done={!awaitingApproval && rec.status !== 'rejected'} active={awaitingApproval} />
-            <Step n={3} text="Payment" done={isPaid(rec)} active={!awaitingApproval && !isPaid(rec)} />
-            <Step n={4} text="Members" done={isActive(rec) && team.length > 0} active={isActive(rec)} />
+            <Step n={1} text="Registered" done view="reg" />
+            <Step n={2} text="Approval" done={!awaitingApproval && rec.status !== 'rejected'} active={awaitingApproval} view="appr" />
+            <Step n={3} text="Payment" done={isPaid(rec)} active={!awaitingApproval && !isPaid(rec)} view="pay" />
+            <Step n={4} text="Members" done={isActive(rec) && team.length > 0} active={isActive(rec)} view="mem" />
             <Step n={5} text="Renewal" done={false} active={canRenew(rec) || !!r} />
           </div>
+
+          {viewStage && (() => {
+            const rowS = (k, v) => (v || v === 0) ? <div key={k} style={{ display: 'flex', gap: '0.5rem', padding: '0.2rem 0', fontSize: '0.92rem' }}><span style={{ minWidth: '9.5rem', color: '#6b7280' }}>{k}</span><span style={{ color: '#1f2937', fontWeight: '500' }}>{v}</span></div> : null;
+            const dt = (v) => (v ? formatDate(String(v).slice(0, 10)) : '');
+            const idDate = (() => { const m = /^C-(\d{2})(\d{2})(\d{4})-/.exec(rec.id || ''); return m ? `${m[3]}-${m[2]}-${m[1]}` : ''; })();
+            const payBlock = (p, label) => p ? <div key={label} style={{ padding: '0.4rem 0', borderTop: '1px dashed #e5e7eb' }}><strong style={{ color: '#2B4C7E', fontSize: '0.9rem' }}>{label}</strong>
+              {rowS('Amount', `₹${inr(p.amount)}`)}{rowS('Mode', p.mode)}{rowS('Reference', p.reference)}{rowS('Date of payment', dt(p.paidOn))}{rowS('Period', p.periodFrom && p.periodTo ? `${formatDate(p.periodFrom)} to ${formatDate(p.periodTo)}` : '')}{rowS('Verified on', dt(p.verifiedOn))}</div> : null;
+            const titles = { reg: 'Registration details', appr: 'Approval', pay: 'Payments', mem: 'Members' };
+            return (
+              <div style={{ border: '1px solid #a7f3d0', background: '#F0FDF9', borderRadius: '10px', padding: '1rem 1.25rem', marginBottom: '1.5rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <strong style={{ color: '#047857' }}>{titles[viewStage]} <span style={{ fontWeight: 400, color: '#6b7280', fontSize: '0.8rem' }}>(view only)</span></strong>
+                  <button onClick={() => setViewStage(null)} style={{ border: 'none', background: 'transparent', color: '#6b7280', cursor: 'pointer', fontSize: '1rem' }}>✕</button>
+                </div>
+                {viewStage === 'reg' && <>
+                  {rowS('Coworking ID', rec.id)}{rowS('Registered on', dt(rec.createdAt) || dt(idDate))}{rowS('Company', rec.company)}
+                  {rowS('Contact person', [rec.prefix, rec.name].filter(Boolean).join(' ') + (rec.designation ? `, ${rec.designation}` : ''))}
+                  {rowS('Email', rec.email)}{rowS('Phone', rec.fullPhone || rec.phone)}{rowS('GSTIN', rec.gstin)}{rowS('Address', rec.address)}
+                  {rowS('Purpose', rec.purpose)}{rowS('District / hub', districtOf(rec))}{rowS('Seats', rec.seats)}{rowS('Period', rec.startDate && rec.endDate ? `${formatDate(rec.startDate)} to ${formatDate(rec.endDate)}` : '')}
+                </>}
+                {viewStage === 'appr' && <>
+                  {rowS('Status', rec.status === 'rejected' ? 'Rejected' : 'Approved')}{rowS('Approved on', dt(rec.approvedOn) || (rec.approvedOn ? String(rec.approvedOn).split(',')[0] : ''))}
+                  {rowS('Seats allotted', seatsOf(rec).join(', '))}{rowS('Message from StartupTN', rec.approvalMsg || rec.msg)}
+                </>}
+                {viewStage === 'pay' && <>
+                  {payBlock(rec.payment, `Current period payment${rec.cycle ? ` (cycle ${rec.cycle})` : ''}`)}
+                  {rec.deposit && rec.deposit.amount ? <div style={{ padding: '0.4rem 0', borderTop: '1px dashed #e5e7eb' }}><strong style={{ color: '#2B4C7E', fontSize: '0.9rem' }}>Security deposit</strong>
+                    {rowS('Amount', `₹${inr(rec.deposit.amount)}`)}{rowS('Status', rec.deposit.status === 'verified' ? 'Received and verified' : rec.deposit.status)}{rowS('Reference', rec.deposit.payment && rec.deposit.payment.reference)}{rowS('Date of payment', dt(rec.deposit.payment && rec.deposit.payment.paidOn))}</div> : null}
+                  {[...(rec.history || [])].reverse().map(h => payBlock(h.payment, `Cycle ${h.cycle} payment`))}
+                </>}
+                {viewStage === 'mem' && (team.length ? team.map(m => <div key={m.firebaseId || m.id} style={{ padding: '0.3rem 0', borderTop: '1px dashed #e5e7eb', fontSize: '0.92rem', color: '#1f2937' }}><strong>{m.name}</strong>{m.designation ? ` - ${m.designation}` : ''}{m.email ? ` · ${m.email}` : ''}{m.phone ? ` · ${m.phone}` : ''}</div>) : <span style={{ color: '#6b7280' }}>No members registered yet.</span>)}
+              </div>);
+          })()}
 
           {(rec.invoices || []).length > 0 && (
             <details style={{ marginBottom: '1rem', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.6rem 1rem', background: '#fff' }}>

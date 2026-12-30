@@ -87,3 +87,8 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 - A renewal term over 3 months (e.g. 12 months) now works like a new long booking: the payment period defaults to the first month only, the amount shown is one month's rent + GST, and the deposit (2 months' rent, no GST, based on the renewal seats) can be entered with the first month, or paid from the deposit card, if the company has no deposit yet. The deposit shows on the admin card for verification as usual.
 - After verification the booking runs for the full term and the rent follows monthly (paid-up-to and reminders).
 - Client portal: while a long renewal's rent payment is not yet submitted, the deposit is asked only inside the payment step (no separate deposit card above it). Admin card: red 'DEPOSIT PENDING' / 'DEPOSIT BALANCE PENDING' flag (amber 'DEPOSIT TO VERIFY') for long bookings and renewals until the deposit is verified. Issue agreement already refuses a long (over 3 months) agreement until the deposit is verified; short terms issue the short-term agreement.
+
+## Date of payment and view-only steps (30 Dec 2026)
+- Client payment form (rent, renewal, separate deposit) has a required 'Date of payment' (dd/mm/yyyy, not after today), saved as payment.paidOn. Shown on the admin card ('paid on'), in the verify dialog and editable in the admin edit form.
+- Client page: the Registered / Approval / Payment / Members boxes open a view-only summary once that stage is complete (click again or the cross to close). Payment shows the current and earlier cycles with dates; nothing can be edited there.
+- Rent payment form: optional 'Deposit paid on' date when the deposit was paid on a different day from the rent (otherwise the rent date is used).

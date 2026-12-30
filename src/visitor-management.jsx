@@ -1621,7 +1621,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             {c.status === 'exited' && c.deposit && c.deposit.refund && (c.deposit.refund.status === 'refunded'
               ? <p style={{ margin: '0.25rem 0', padding: '0.4rem 0.7rem', borderRadius: '8px', background: 'rgba(5,150,105,0.1)', color: '#047857', fontSize: '0.9rem' }}>✔ <strong>Deposit refunded</strong> ₹{inr(c.deposit.refund.paidAmount || c.deposit.refund.amount)} on {formatDate(c.deposit.refund.refundedOn)}{c.deposit.refund.mode ? ` via ${c.deposit.refund.mode}` : ''}{c.deposit.refund.reference ? ` (Ref ${c.deposit.refund.reference})` : ''}</p>
               : <p style={{ margin: '0.25rem 0', padding: '0.4rem 0.7rem', borderRadius: '8px', background: 'rgba(245,166,35,0.15)', color: '#92600a', fontSize: '0.9rem' }}>⚠ <strong>Deposit refund pending: ₹{inr(c.deposit.refund.amount)}</strong> <button onClick={() => recordRefund(c)} style={{ marginLeft: '0.5rem', padding: '0.25rem 0.8rem', borderRadius: '6px', border: '1px solid #F5A623', background: 'white', color: '#92600a', cursor: 'pointer', fontWeight: '600' }}>Record refund</button></p>)}
-            {c.payment && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Payment:</strong> ₹{c.payment.amount} via {c.payment.mode} — Ref {c.payment.reference} {c.paymentStatus === 'paid' || c.payment.verifiedOn ? '✔ verified' : '(to verify)'}</p>}
+            {c.payment && <p style={{ color: '#6b7280', margin: '0.25rem 0' }}><strong>Payment:</strong> ₹{c.payment.amount} via {c.payment.mode} — Ref {c.payment.reference}{c.payment.paidOn ? ` — paid on ${formatDate(c.payment.paidOn)}` : ''} {c.paymentStatus === 'paid' || c.payment.verifiedOn ? '✔ verified' : '(to verify)'}</p>}
             {c.renewal && (
               <p style={{ color: '#7c3aed', margin: '0.5rem 0', padding: '0.5rem', background: '#F5F3FF', borderRadius: '4px' }}>
                 <strong>🔁 Renewal:</strong> {formatDate(c.renewal.startDate)} → {formatDate(c.renewal.endDate)} | seats {c.seats} → {c.renewal.newSeats} (−{c.renewal.removeIds.length} leaving, −{c.renewal.release || 0} released, +{c.renewal.addCount} new) | payment: {c.renewal.paymentStatus}
@@ -3327,6 +3327,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
               <div><label style={lab}>Amount (₹)</label><input type="number" value={pay.amount ?? ''} onChange={e => setPay('amount', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Mode</label><input type="text" value={pay.mode || ''} onChange={e => setPay('mode', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Reference no(s). (comma-separated if paid in parts)</label><input type="text" value={pay.reference || ''} onChange={e => setPay('reference', e.target.value)} style={sm} /></div>
+              <div><label style={lab}>Date of payment</label><DateInput max="2100-12-31" value={pay.paidOn || ''} onChange={e => setPay('paidOn', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Smart Card discount (₹, before GST)</label><input type="number" min="0" value={pay.discount ?? ''} onChange={e => setPay('discount', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Verified on</label><input type="text" value={pay.verifiedOn || ''} onChange={e => setPay('verifiedOn', e.target.value)} style={sm} /></div>
               <div><label style={lab}>Payment covers from</label><DateInput  max="2100-12-31" value={pay.periodFrom || ''} onChange={e => setPay('periodFrom', e.target.value)} style={sm} /></div>
@@ -4424,6 +4425,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
                 <datalist id="pay-modes">{PAYMENT_MODES.map(m => <option key={m} value={m} />)}</datalist>
               </div>
               {row('Reference no.', vp.reference || '-')}
+              {row('Date of payment', vp.paidOn ? formatDate(vp.paidOn) : 'Not given')}
               {row('Submitted', vp.submittedOn ? new Date(vp.submittedOn).toLocaleString() : 'Not recorded (entered by admin)')}
               {problems.length > 0 && (
                 <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'rgba(220,38,38,0.08)', border: '1px solid #dc2626', borderRadius: '8px', color: '#991b1b', fontSize: '0.9rem' }}>
