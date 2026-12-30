@@ -82,3 +82,8 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 - Visitors tab: the calendar is always open and large; the visitor list stays blank until a date (or a search) is chosen.
 - Visitor calendar: month and year are drop-downs (type to jump); Today/Yesterday open their month.
 - Visitors list shows 20 per page with Previous / Next and page numbers (top and bottom); resets to page 1 when the date, search or hub changes. Export still downloads every match.
+
+## Renewals for more than 3 months (30 Dec 2026)
+- A renewal term over 3 months (e.g. 12 months) now works like a new long booking: the payment period defaults to the first month only, the amount shown is one month's rent + GST, and the deposit (2 months' rent, no GST, based on the renewal seats) can be entered with the first month, or paid from the deposit card, if the company has no deposit yet. The deposit shows on the admin card for verification as usual.
+- After verification the booking runs for the full term and the rent follows monthly (paid-up-to and reminders).
+- Client portal: while a long renewal's rent payment is not yet submitted, the deposit is asked only inside the payment step (no separate deposit card above it). Admin card: red 'DEPOSIT PENDING' / 'DEPOSIT BALANCE PENDING' flag (amber 'DEPOSIT TO VERIFY') for long bookings and renewals until the deposit is verified. Issue agreement already refuses a long (over 3 months) agreement until the deposit is verified; short terms issue the short-term agreement.

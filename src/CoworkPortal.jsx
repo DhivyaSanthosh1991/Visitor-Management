@@ -8,7 +8,7 @@ import {
   PAYMENT_INSTRUCTIONS, PAYMENT_MODES,
   addDays, addMonthsStr, rentDueFor, monthEnd, PERIOD_MONTHS, AGREEMENT, agreementTypeOf, monthlyRent, ratePerSeat, daysUntil, formatDate, isActive, isPaid, isExited,
   activeMembers, canAddMembers, seatsFree, canRenew, paidThrough, isInstalment, withExitRefund, statusMeta, needsApproval, districtOf, seatsOf,
-  needsDeposit, depositStatus, depositDue, depositBase, inr, refProblems } from './coworkUtils';
+  needsDeposit, renewalLong, depositStatus, depositDue, depositBase, inr, refProblems } from './coworkUtils';
 import { uploadSignature, mailEnabled } from './mailer';
 import { downloadInvoice, invDate, money } from './invoice';
 
@@ -71,7 +71,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
   const pq0 = (target) => (target === 'renewal' ? (rec.renewal && rec.renewal.query) : rec.query);
   const periodDefaults = (target) => {
     const d = target === 'renewal' ? rec.renewal : rec;
-    const long = target !== 'renewal' && agreementTypeOf(rec) === 'long';
+    const long = target === 'renewal' ? renewalLong(rec) : agreementTypeOf(rec) === 'long';
     return { from: d.startDate || '', to: long && d.startDate ? monthEnd(d.startDate, 1) : (d.endDate || '') };
   };
   const wholeMonths = (from, to) => { if (!from || !to || to < from) return 0; let m = 0; while (addDays(addMonthsStr(from, m + 1), -1) <= to) m++; return m; };
@@ -87,7 +87,8 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
     const from = payForm.periodFrom || (balMode ? q.paid.periodFrom : '') || pd.from, to = payForm.periodTo || (balMode ? q.paid.periodTo : '') || pd.to;
     const okD = (d) => /^(20\d\d|2100)-\d\d-\d\d$/.test(d || '');
     if (!okD(from) || !okD(to) || to < from) { alert('Please confirm the period this payment is for (from and to dates).'); return; }
-    const withDeposit = target !== 'renewal' && agreementTypeOf(rec) === 'long' && parseFloat(payForm.deposit) > 0;
+    const depositWanted = target === 'renewal' ? (renewalLong(rec) && depositStatus(rec) === 'none') : agreementTypeOf(rec) === 'long';
+    const withDeposit = depositWanted && parseFloat(payForm.deposit) > 0;
     if (withDeposit && payForm.depositRef.trim() && refBlocked(payForm.depositRef)) return;
     if (withDeposit && payForm.depositRef.trim() && payForm.depositRef.trim().toLowerCase() === payForm.reference.trim().toLowerCase()) { alert('Leave the deposit reference blank if the deposit was paid together with the rent under the same reference.'); return; }
     if (!confirm(`Please confirm: this payment of ₹${payForm.amount} is for the period ${formatDate(from)} to ${formatDate(to)}.` + (withDeposit ? `\n\nSecurity deposit paid: ₹${payForm.deposit}${payForm.depositRef.trim() ? ` (Ref ${payForm.depositRef.trim()})` : ' (together with the rent, same reference)'}.` : ''))) return;
@@ -103,7 +104,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
       const deposit = withDeposit ? { amount: parseFloat(payForm.deposit), status: 'submitted',
         payment: { mode: payForm.mode, reference: payForm.depositRef.trim(), together: !payForm.depositRef.trim(), submittedOn: payment.submittedOn } } : null;
       const updated = target === 'renewal'
-        ? { ...rec, renewal: { ...rec.renewal, paymentStatus: 'submitted', payment, ...cleared } }
+        ? { ...rec, renewal: { ...rec.renewal, paymentStatus: 'submitted', payment, ...cleared }, ...(deposit ? { deposit } : {}) }
         : { ...rec, paymentStatus: 'submitted', payment, ...cleared, ...(deposit ? { deposit } : {}) };
       await save(updated);
       setPayForm({ amount: '', mode: 'UPI', reference: '', periodFrom: '', periodTo: '', deposit: '', depositRef: '' });
@@ -121,7 +122,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
     const gstMonth = r2(rentMonth * AGREEMENT.GST_PCT / 100), grossMonth = r2(rentMonth + gstMonth);
     const months = Math.max(1, wholeMonths(pFrom, pTo));
     const grossPeriod = r2(grossMonth * months);
-    const isLong = target !== 'renewal' && agreementTypeOf(rec) === 'long';
+    const isLong = target === 'renewal' ? (renewalLong(rec) && depositStatus(rec) === 'none') : agreementTypeOf(rec) === 'long';
     const depDue = depositDue(rec);
     const pq = target === 'renewal' ? (rec.renewal && rec.renewal.query) : rec.query;
     const balMode = !!(pq && pq.kind === 'balance');
@@ -466,7 +467,7 @@ const CoworkPortal = ({ coworking, setCoworking, members, setMembers, styles, in
           {rec && isActive(rec) && mailEnabled && renderSignatureBox()}
 
           {/* Security deposit */}
-          {rec && needsDeposit(rec) && renderDeposit()}
+          {rec && needsDeposit(rec) && !(renewalLong(rec) && agreementTypeOf(rec) !== 'long' && depositStatus(rec) === 'none' && rec.renewal && rec.renewal.paymentStatus === 'unpaid') && renderDeposit()}
 
           {/* Pending renewal */}
           {r && !isExited(rec) && (

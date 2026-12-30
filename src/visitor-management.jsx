@@ -1649,9 +1649,14 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <p style={{ color: '#1f2937', margin: '0.5rem 0' }}><strong>Purpose:</strong> {c.purpose}</p>
             {c.msg && <p style={{ color: '#2B4C7E', fontWeight: '600', marginTop: '0.5rem', padding: '0.5rem', background: '#ffffff', borderRadius: '4px' }}><strong>Admin:</strong> {c.msg}</p>}
           </div>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.4rem', height: 'fit-content' }}>
           <span style={{ padding: '0.5rem 1rem', borderRadius: '12px', fontSize: '0.9rem', fontWeight: '600', height: 'fit-content', background: statusMeta(c).bg, color: statusMeta(c).color }}>
             {statusMeta(c).label}
           </span>
+          {needsDeposit(c) && depositStatus(c) !== 'verified' && (() => { const ds = depositStatus(c); const red = ds !== 'submitted';
+            return <span style={{ padding: '0.35rem 0.8rem', borderRadius: '12px', fontSize: '0.8rem', fontWeight: '700', background: red ? '#FEE2E2' : '#FEF3C7', color: red ? '#b91c1c' : '#92400e', border: `1px solid ${red ? '#FCA5A5' : '#F5A623'}` }}>
+              {ds === 'submitted' ? '🔒 DEPOSIT TO VERIFY' : ds === 'part' ? '⚠ DEPOSIT BALANCE PENDING' : '⚠ DEPOSIT PENDING'}</span>; })()}
+          </div>
         </div>
         {renderInvoices('cowork', c)}
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>

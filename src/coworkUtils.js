@@ -356,7 +356,11 @@ export const ratePerSeat = (c) =>
   Math.round(hubRate(c) * (smartCardOk(c) ? (100 - AGREEMENT.SMARTCARD_PCT) / 100 : 1) * 100) / 100;
 export const monthlyRent = (c) => Math.round(ratePerSeat(c) * (parseInt(c.seats, 10) || 0) * 100) / 100;
 // Refundable deposit: two months' rent. No GST, because the deposit is refundable.
-export const depositBase = (c) => Math.round(monthlyRent(c) * AGREEMENT.DEPOSIT_MONTHS * 100) / 100;
+// A renewal for more than 3 months is a long (sub-lease) term: rent is paid month by month and the deposit is due with the first month
+export const renewalLong = (c) => !!(c && c.renewal && c.renewal.startDate && c.renewal.endDate && agreementTypeOf({ startDate: c.renewal.startDate, endDate: c.renewal.endDate }) === 'long');
+// The record as it will be once the pending renewal goes through (seats and term), used for the deposit amount
+const termRec = (c) => (renewalLong(c) ? { ...c, seats: c.renewal.newSeats || c.seats, startDate: c.renewal.startDate, endDate: c.renewal.endDate } : c);
+export const depositBase = (c) => Math.round(monthlyRent(termRec(c)) * AGREEMENT.DEPOSIT_MONTHS * 100) / 100;
 export const depositDue = (c) => depositBase(c);
 
 // Rent due for a payment period, incl. GST: monthly rent x whole months (at least 1)
@@ -364,7 +368,7 @@ export const wholeMonthsIn = (from, to) => { if (!from || !to || to < from) retu
 export const rentGrossMonth = (c) => { const r = monthlyRent(c); return Math.round((r + r * AGREEMENT.GST_PCT / 100) * 100) / 100; };
 export const rentDueFor = (c, from, to) => Math.round(rentGrossMonth(c) * Math.max(1, wholeMonthsIn(from, to)) * 100) / 100;
 
-export const needsDeposit = (c) => isActive(c) && agreementTypeOf(c) === 'long';
+export const needsDeposit = (c) => isActive(c) && (agreementTypeOf(c) === 'long' || renewalLong(c));
 export const depositStatus = (c) => (c && c.deposit && c.deposit.status) || 'none'; // none | submitted | verified
 export const depositOk = (c) => !needsDeposit(c) || depositStatus(c) === 'verified';
 
