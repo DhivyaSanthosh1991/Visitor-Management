@@ -360,7 +360,8 @@ export const monthlyRent = (c) => Math.round(ratePerSeat(c) * (parseInt(c.seats,
 export const renewalLong = (c) => !!(c && c.renewal && c.renewal.startDate && c.renewal.endDate && agreementTypeOf({ startDate: c.renewal.startDate, endDate: c.renewal.endDate }) === 'long');
 // The record as it will be once the pending renewal goes through (seats and term), used for the deposit amount
 const termRec = (c) => (renewalLong(c) ? { ...c, seats: c.renewal.newSeats || c.seats, startDate: c.renewal.startDate, endDate: c.renewal.endDate } : c);
-export const depositBase = (c) => Math.round(monthlyRent(termRec(c)) * AGREEMENT.DEPOSIT_MONTHS * 100) / 100;
+// The Smart Card discount applies to the rent only; the deposit is always at the full seat rate
+export const depositBase = (c) => { const t = termRec(c); return Math.round(hubRate(t) * (parseInt(t.seats, 10) || 0) * AGREEMENT.DEPOSIT_MONTHS * 100) / 100; };
 export const depositDue = (c) => depositBase(c);
 
 // Rent due for a payment period, incl. GST: monthly rent x whole months (at least 1)

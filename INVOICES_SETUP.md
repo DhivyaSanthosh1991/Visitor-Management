@@ -96,3 +96,4 @@ The customer's payment step shows seats x tariff + 18% GST per month and, for bo
 ## One link and one QR per hub (30 Dec 2026)
 - /?hub=Coimbatore opens the StartupTN home page (with a '📍 StartupTN Coimbatore Hub' badge). The visitor, hall booking and co-working registration forms all have Coimbatore already selected.
 - Admin Visitors > 'Hub links and QR codes': one link per hub with Copy link and Download QR. 11 QR PNGs in public/qr (StartupTN-QR-<Hub>.png). The earlier visitor QR codes still work (same link).
+- Security deposit is always 2 months at the full seat rate (the Smart Card 20% rent discount does not reduce the deposit). Deposits already submitted keep their recorded due amount.
