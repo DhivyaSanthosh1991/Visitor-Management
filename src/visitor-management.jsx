@@ -115,12 +115,12 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     hallId: '', hallName: '', organizerName: '', email: '', 
     phone: '', countryCode: '+91', organization: '', purpose: '', 
     date: '', start: '', end: '', attendees: '', req: '',
-    address: '', gstin: '', smartCard: '', district: ''
+    address: '', gstin: '', smartCard: '', district: hubLink
   });
   const [cForm, setCForm] = useState({ 
     name: '', email: '', phone: '', countryCode: '+91', alternatePhone: '',
     company: '', designation: '', gender: '', seats: '', startDate: '', endDate: '', purpose: '',
-    address: '', gstin: '', smartCard: ''
+    address: '', gstin: '', smartCard: '', district: hubLink
   });
   const [regForm, setRegForm] = useState({ 
     eventId: '', name: '', email: '', phone: '', countryCode: '+91', 
@@ -387,8 +387,8 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
     if (id) { setPortalId(id.trim().toUpperCase()); setTab('cowork-manage'); }
     const iv = new URLSearchParams(window.location.search).get('invoice');
     if (iv) { setInvLookup(l => ({ ...l, id: iv.trim().toUpperCase() })); setTab('h-book'); }
-    // Hub QR codes open the visitor form with the district already filled: /?hub=Coimbatore
-    if (new URLSearchParams(window.location.search).get('hub')) setTab('v-entry');
+    // One link per hub, /?hub=Coimbatore: the home page opens and the visitor, hall booking and co-working forms all have the hub filled in
+
   }, []);
 
   // Load data from Firebase
@@ -661,7 +661,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       const newBooking = await addBooking(b);
       setBookings([...bookings, newBooking]);
       
-      setBForm({ hallId: '', hallName: '', organizerName: '', email: '', phone: '', countryCode: '+91', organization: '', purpose: '', date: '', start: '', end: '', attendees: '', req: '', address: '', gstin: '', smartCard: '', district: '' });
+      setBForm({ hallId: '', hallName: '', organizerName: '', email: '', phone: '', countryCode: '+91', organization: '', purpose: '', date: '', start: '', end: '', attendees: '', req: '', address: '', gstin: '', smartCard: '', district: hubLink });
       alert('Booking submitted! Booking ID: ' + b.id); 
       setTab('home');
     } catch (error) {
@@ -737,7 +737,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       const newCoworking = await addCoworking(c);
       setCoworking([...coworking, newCoworking]);
       
-      setCForm({ name: '', email: '', phone: '', countryCode: '+91', alternatePhone: '', company: '', designation: '', gender: '', seats: '', startDate: '', endDate: '', purpose: '', address: '', gstin: '', smartCard: '', district: '' }); 
+      setCForm({ name: '', email: '', phone: '', countryCode: '+91', alternatePhone: '', company: '', designation: '', gender: '', seats: '', startDate: '', endDate: '', purpose: '', address: '', gstin: '', smartCard: '', district: hubLink }); 
       alert('Registration received! Your permanent Coworking ID is ' + c.id + '\n\nKeep this ID safe: you need it for payment, member registration and renewals.\nNext step: StartupTN will review and approve your request. Once approved you can pay using this same ID.'); 
       setPortalId(c.id);
       setTab('cowork-manage');
@@ -1951,6 +1951,7 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
             <div style={{ ...card, textAlign: 'center', background: 'linear-gradient(135deg, #2B4C7E 0%, #1e3a5f 100%)', color: '#ffffff', border: '3px solid #F5A623' }}>
               <h1 style={{ color: '#F5A623', fontSize: '2.5rem', marginBottom: '0.5rem' }}>Welcome to StartupTN</h1>
               <p style={{ color: '#ffffff', fontSize: '1.1rem', opacity: 0.9 }}>Tamil Nadu's Premier Startup Ecosystem Hub</p>
+              {hubLink && !isAdmin && <p style={{ display: 'inline-block', marginTop: '0.75rem', padding: '0.4rem 1.2rem', borderRadius: '999px', background: 'rgba(245,166,35,0.2)', border: '1px solid #F5A623', color: '#F5A623', fontWeight: '700', fontSize: '1.1rem' }}>📍 StartupTN {hubLink} Hub</p>}
             </div>
             {!isAdmin && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem' }}>
@@ -2719,14 +2720,14 @@ const [coworkingStatusFilter, setCoworkingStatusFilter] = useState('all');
       })()}
     </div>
     <details style={{ margin: '0 0 1rem', background: '#EFF6FF', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '0.6rem 1rem' }}>
-      <summary style={{ cursor: 'pointer', color: '#2B4C7E', fontWeight: '600' }}>📱 Visitor links and QR codes{hubOf ? ` for ${hubOf}` : ' for each hub'}</summary>
-      <p style={{ color: '#6b7280', fontSize: '0.85rem', margin: '0.5rem 0' }}>Each link opens the visitor form with the hub already selected. Print the QR code for the reception desk.</p>
+      <summary style={{ cursor: 'pointer', color: '#2B4C7E', fontWeight: '600' }}>📱 Hub links and QR codes{hubOf ? ` for ${hubOf}` : ' for each hub'}</summary>
+      <p style={{ color: '#6b7280', fontSize: '0.85rem', margin: '0.5rem 0' }}>One link and one QR code per hub. It opens the StartupTN home page, and the visitor, hall booking and co-working registration forms all have that hub already selected. Print the QR code for the reception desk.</p>
       {hubChoices.map(d => { const link = `${window.location.origin}/?hub=${encodeURIComponent(d)}`; return (
         <div key={d} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', padding: '0.4rem 0', borderTop: '1px solid #dbeafe' }}>
           <strong style={{ width: '7rem', color: '#2B4C7E' }}>{d}</strong>
           <code style={{ flex: 1, minWidth: '14rem', fontSize: '0.8rem', color: '#1f2937' }}>{link}</code>
           <button onClick={() => { try { navigator.clipboard.writeText(link); alert('Link copied'); } catch (e) { prompt('Copy this link:', link); } }} style={{ padding: '0.3rem 0.7rem', background: 'white', border: '1px solid #93c5fd', borderRadius: '6px', color: '#2B4C7E', cursor: 'pointer' }}>Copy link</button>
-          <a href={`/qr/StartupTN-Visitor-QR-${d}.png`} download style={{ padding: '0.3rem 0.7rem', background: 'white', border: '1px solid #93c5fd', borderRadius: '6px', color: '#2B4C7E', textDecoration: 'none' }}>Download QR</a>
+          <a href={`/qr/StartupTN-QR-${d}.png`} download style={{ padding: '0.3rem 0.7rem', background: 'white', border: '1px solid #93c5fd', borderRadius: '6px', color: '#2B4C7E', textDecoration: 'none' }}>Download QR</a>
         </div>); })}
     </details>
     {(visitorDateFrom || visitorDateTo || visitorSearch.trim()) ? (<>
